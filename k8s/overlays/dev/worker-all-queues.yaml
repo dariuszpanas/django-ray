@@ -21,15 +21,40 @@ spec:
         component: worker
         queues: all
     spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: wait-for-postgres
           image: busybox:1.36
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           command:
             - sh
             - -c
             - until nc -z postgres-svc 5432; do echo waiting for postgres; sleep 2; done;
         - name: wait-for-ray
           image: busybox:1.36
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           command:
             - sh
             - -c
@@ -38,6 +63,11 @@ spec:
         - name: django-ray-worker
           image: django-ray:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           command:
             - python
             - testproject/manage.py
@@ -90,3 +120,11 @@ spec:
             limits:
               memory: 256Mi
               cpu: 250m
+          volumeMounts:
+            - name: result-storage
+              mountPath: /result-storage
+              subPath: results
+      volumes:
+        - name: result-storage
+          persistentVolumeClaim:
+            claimName: payload-storage-pvc
