@@ -227,6 +227,8 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     selected_count = sum(item.get_closest_marker("real_ray") is not None for item in session.items)
     if selected_count == 0:
         return
+    if session.config.stash.get(_REAL_RAY_OWNERSHIP_KEY, None) is not None:
+        return
 
     try:
         require_linux()

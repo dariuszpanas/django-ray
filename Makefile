@@ -128,19 +128,21 @@ typecheck:
 audit-dependencies:
 	python scripts/audit_runtime_dependencies.py
 
-# Run all tests
+# Primary test runner; override PYRN=pyrn to use a global installation.
+PYRN ?= uvx --isolated pyrn==0.3.0
+
+# Run all tests with pyrn
 test:
 	python scripts/require_linux.py
-	pytest
+	$(PYRN) run --repo . -w auto --role verify --tier full --test-timeout 180 --metrics-kv
 
-# Run the default-resource local subset with ordinary pytest-xdist.
+# Run the default-resource local subset with ordinary pytest-xdist (legacy fallback).
 test-xdist:
 	python scripts/require_linux.py
 	pytest -n $(TEST_XDIST_WORKERS) --max-worker-restart=0 \
 		-m "not real_ray and not live_cluster and not postgresql"
 
-# Local pyrn acceleration helpers; override PYRN=pyrn to use a global installation.
-PYRN ?= uvx --isolated pyrn==0.2.3
+# Local pyrn acceleration helpers
 pyrn-doctor:
 	$(PYRN) doctor --repo .
 
@@ -173,23 +175,25 @@ pyrn-daemon-status:
 # Run unit tests only
 test-unit:
 	python scripts/require_linux.py
-	pytest tests/unit/ -v
+	$(PYRN) run --repo . -w auto --role verify --tier full -v tests/unit/
 
 # Run integration tests only
 test-integration:
 	python scripts/require_linux.py
-	pytest tests/integration/ -v
+	$(PYRN) run --repo . -w auto --role verify --tier full --test-timeout 180 -v tests/integration/
 
 # Exercise database coordination against a real PostgreSQL server.
 test-postgres:
 	python scripts/require_linux.py
-	python -m pytest tests -m postgresql -vv --durations=20
+	$(PYRN) run --repo . -w 1 --role verify --tier full --test-timeout 180 \
+		--fail-on-empty tests -m postgresql -vv --durations=20
 
 # Validate the bundled sample project's user-facing boundary
 test-testproject:
 	python scripts/require_linux.py
 	python testproject/manage.py check
-	pytest tests/integration/test_api.py \
+	$(PYRN) run --repo . -w auto --role verify --tier full --metrics-kv \
+		tests/integration/test_api.py \
 		tests/integration/test_api_executions.py \
 		tests/integration/test_sample_bearer_input.py \
 		tests/integration/test_sample_admission.py \
@@ -217,7 +221,9 @@ coverage-floors:
 # Run tests with coverage
 test-cov:
 	python scripts/require_linux.py
-	pytest -m "not live_cluster" --cov=src --cov-report=html --cov-report=term --cov-fail-under=$(COVERAGE_GLOBAL_MIN)
+	$(PYRN) run --repo . -w auto --role verify --tier full --test-timeout 180 --metrics-kv \
+		-m "not live_cluster" --cov=src --cov-out .coverage \
+		--cov-report=html --cov-report=term --cov-fail-under=$(COVERAGE_GLOBAL_MIN)
 	coverage report --include="src/django_ray/management/commands/django_ray_worker.py" --fail-under=$(COVERAGE_WORKER_MIN)
 	coverage report --include="src/django_ray/runner/ray_job.py" --fail-under=$(COVERAGE_RAY_JOB_MIN)
 	$(MAKE) coverage-floors
@@ -271,7 +277,9 @@ ci:
 	ruff check .
 	ty check
 	python scripts/audit_runtime_dependencies.py
-	pytest -m "not live_cluster" --cov=src --cov-report=xml --cov-report=term --cov-fail-under=$(COVERAGE_GLOBAL_MIN)
+	$(PYRN) run --repo . -w auto --role verify --tier full --test-timeout 180 --metrics-kv \
+		-m "not live_cluster" --cov=src --cov-out .coverage \
+		--cov-report=xml --cov-report=term --cov-fail-under=$(COVERAGE_GLOBAL_MIN)
 	coverage report --include="src/django_ray/management/commands/django_ray_worker.py" --fail-under=$(COVERAGE_WORKER_MIN)
 	coverage report --include="src/django_ray/runner/ray_job.py" --fail-under=$(COVERAGE_RAY_JOB_MIN)
 	$(MAKE) coverage-floors
@@ -369,8 +377,8 @@ help:
 	@echo "  commit-policy-test - Exercise commit message policy fixtures"
 	@echo ""
 	@echo "Testing:"
-	@echo "  test           - Run all tests"
-	@echo "  test-xdist     - Run the default-resource subset with configurable xdist workers"
+	@echo "  test           - Run all tests with pyrn"
+	@echo "  test-xdist     - Run the default-resource subset with pytest-xdist (legacy fallback)"
 	@echo "  test-pyrn      - Run the default-resource subset with pyrn"
 	@echo "  test-pyrn-tia  - Run TIA-selected default-resource tests with pyrn"
 	@echo "  test-pyrn-cov  - Run default-resource tests with pyrn sysmon coverage"

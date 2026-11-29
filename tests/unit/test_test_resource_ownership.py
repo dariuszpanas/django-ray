@@ -400,6 +400,11 @@ def test_real_ray_ownership_uses_final_items_and_releases_once(
     assert acquired[0]["rootpath"] == str(tmp_path.resolve())
     assert acquired[0]["selected_count"] == 2
 
+    # Incremental multi-unit collection inside one persistent pyrn worker session
+    # must retain the existing host-wide ownership lock without re-acquiring it.
+    conftest.pytest_collection_finish(session)  # type: ignore[arg-type]
+    assert len(acquired) == 1
+
     if first_release_hook == "sessionfinish":
         conftest.pytest_sessionfinish(session, 0)  # type: ignore[arg-type]
         conftest.pytest_unconfigure(config)  # type: ignore[arg-type]
