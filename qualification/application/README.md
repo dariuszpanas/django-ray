@@ -401,15 +401,17 @@ Ray execution helpers load inside the application fixture, not during host start
 receipt collection.
 Never create or resize a shared cluster merely to run this test. The path-selected
 [Application Qualification workflow](../../.github/workflows/application-qualification.yml) builds
-the committed candidate image once on a disposable 4-CPU/16-GiB VM, exports the read-only local
-registry blob archive, fans out three parallel disposable Kind shards (`core`, `workflows`, and
-`rq2-workers`, each with a 3-CPU/12-GiB node limit, 0.25-CPU/128-MiB read-only registry, and full
-`before` + `after` cold-Ray replacement), and converges all receipts alongside the exact-source
-Linux `CI Gate` checkpoint into one unified `application-core-<run>` bundle and `schema_version: 2`
-execution witness. Normal docs-only PRs do not trigger this supplemental workload. It also supports
-manual `workflow_dispatch`. For local single-cluster runs, `--shard all` remains the default, or pass
-`--shard core|workflows|rq2-workers` to run one slice directly. The three PVCs require same-node
-ReadWriteOnce storage; pass Kind's `standard` StorageClass or Docker Desktop's `hostpath` explicitly.
+the committed candidate image once on a disposable 4-CPU/16-GiB VM in parallel with the
+exact-source Linux `CI Gate` checkpoint, exports the read-only local registry blob archive, then
+(once both the candidate build and, for acceptance runs, the Linux `CI Gate` checkpoint pass) fans
+out three parallel disposable Kind shards (`core`, `workflows`, and `rq2-workers`, each with a
+3-CPU/12-GiB node limit, 0.25-CPU/128-MiB read-only registry, and full `before` + `after` cold-Ray
+replacement), and converges all receipts into one unified `application-core-<run>` bundle and
+`schema_version: 2` execution witness. Normal docs-only PRs do not trigger this supplemental
+workload. It also supports manual `workflow_dispatch`. For local single-cluster runs, `--shard all`
+remains the default, or pass `--shard core|workflows|rq2-workers` to run one slice directly. The
+three PVCs require same-node ReadWriteOnce storage; pass Kind's `standard` StorageClass or Docker
+Desktop's `hostpath` explicitly.
 
 Build the root Dockerfile and `qualification/application/Dockerfile` from the same clean committed
 Git archive, with Python 3.12/Linux amd64 matching the pinned stock Ray image. The derived image
