@@ -116,6 +116,7 @@ EXPECTED_FILES = {
     "django_ray/migrations/0027_workflow_reporting_diagnostics.py",
     "django_ray/migrations/0028_worker_lease_policy.py",
     "django_ray/migrations/0029_lease_engine_and_hot_indexes.py",
+    "django_ray/migrations/0030_ray_target_pool_and_attempt_provenance.py",
     "django_ray/_blob_storage.py",
     "django_ray/_result_tasks.py",
     "django_ray/_storage_types.py",
@@ -127,6 +128,7 @@ EXPECTED_FILES = {
     "django_ray/conf/__init__.py",
     "django_ray/conf/defaults.py",
     "django_ray/conf/settings.py",
+    "django_ray/conf/targets.py",
     "django_ray/conf/validation.py",
     "django_ray/decorators.py",
     "django_ray/lease_policy.py",
@@ -157,7 +159,7 @@ EXPECTED_FILES = {
 }
 EXPECTED_MIGRATION_LEAF = (
     "django_ray",
-    "0029_lease_engine_and_hot_indexes",
+    "0030_ray_target_pool_and_attempt_provenance",
 )
 
 

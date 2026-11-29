@@ -95,9 +95,11 @@ def test_release_boundary_tracks_latest_schema_migration() -> None:
     assert "django_ray/migrations/0027_workflow_reporting_diagnostics.py" in EXPECTED_FILES
     assert "django_ray/migrations/0028_worker_lease_policy.py" in EXPECTED_FILES
     assert "django_ray/migrations/0029_lease_engine_and_hot_indexes.py" in EXPECTED_FILES
+    assert "django_ray/migrations/0030_ray_target_pool_and_attempt_provenance.py" in EXPECTED_FILES
+    assert "django_ray/conf/targets.py" in EXPECTED_FILES
     assert EXPECTED_MIGRATION_LEAF == (
         "django_ray",
-        "0029_lease_engine_and_hot_indexes",
+        "0030_ray_target_pool_and_attempt_provenance",
     )
 
 
