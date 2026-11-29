@@ -389,6 +389,19 @@ def test_workflow_records_after_execution_cleanup_and_upload_without_enabling_re
     assert shard_job["timeout-minutes"] == "55"
     assert converge_job["timeout-minutes"] == "10"
     assert shard_job["strategy"]["matrix"]["shard"] == list(witness.EXECUTION_SHARDS)
+    assert build_job["outputs"] == {
+        "build_artifact": "${{ steps.build.outputs.build_artifact }}",
+        "registry_artifact": "${{ steps.build.outputs.registry_artifact }}",
+    }
+    shard_downloads = [
+        step["with"]["name"]
+        for step in shard_job["steps"]
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    assert shard_downloads == [
+        "${{ needs.build.outputs.build_artifact }}",
+        "${{ needs.build.outputs.registry_artifact }}",
+    ]
 
     shard_steps = {step["id"]: step for step in shard_job["steps"] if "id" in step}
     assert [
@@ -398,7 +411,26 @@ def test_workflow_records_after_execution_cleanup_and_upload_without_enabling_re
 
     steps = converge_job["steps"]
     by_id = {step["id"]: step for step in steps if "id" in step}
+    converge_downloads = [
+        step["with"]
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    assert converge_downloads == [
+        {
+            "name": "${{ needs.build.outputs.build_artifact }}",
+            "path": "${{ runner.temp }}/application-build",
+        },
+        {
+            "pattern": "application-shard-*-${{ github.run_id }}-*",
+            "merge-multiple": "false",
+            "path": "${{ runner.temp }}/application-shards",
+        },
+    ]
+    assert '--run-id "$GITHUB_RUN_ID"' in by_id["converge"]["run"]
+    assert '--max-attempt "$GITHUB_RUN_ATTEMPT"' in by_id["converge"]["run"]
     assert by_id["receipts"]["with"]["name"] == "application-core-${{ github.run_id }}"
+    assert by_id["receipts"]["with"]["overwrite"] == "true"
     producer, upload = steps[-2:]
     assert producer["if"] == upload["if"] == "always()"
     assert producer["timeout-minutes"] == upload["timeout-minutes"] == "1"

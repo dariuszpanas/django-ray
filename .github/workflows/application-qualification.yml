@@ -52,6 +52,9 @@ jobs:
     name: Application Build (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      build_artifact: ${{ steps.build.outputs.build_artifact }}
+      registry_artifact: ${{ steps.build.outputs.registry_artifact }}
     env:
       SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       VALIDATION_INTENT: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'diagnostic' && 'diagnostic' || 'acceptance' }}
@@ -116,6 +119,10 @@ jobs:
           docker rm -f application-registry
           tar -cf "$RUNNER_TEMP/application-registry/registry.tar" -C "$RUNNER_TEMP/registry-data" .
           (cd "$RUNNER_TEMP/application-registry" && sha256sum registry.tar) > "$RUNNER_TEMP/application-build/registry.sha256"
+          {
+            echo "build_artifact=application-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "registry_artifact=application-registry-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Remove only this job's disposable build registry
         if: always()
@@ -126,7 +133,7 @@ jobs:
       - name: Upload candidate build identity
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: application-build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.build.outputs.build_artifact }}
           path: |
             ${{ runner.temp }}/application-build/source.txt
             ${{ runner.temp }}/application-build/source.sha256
@@ -140,7 +147,7 @@ jobs:
       - name: Upload candidate registry archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: application-registry-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.build.outputs.registry_artifact }}
           path: ${{ runner.temp }}/application-registry/registry.tar
           compression-level: 0
           if-no-files-found: error
@@ -171,13 +178,13 @@ jobs:
       - name: Download candidate build identity
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: application-build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.build_artifact }}
           path: ${{ runner.temp }}/application-build
 
       - name: Download candidate registry archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: application-registry-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.registry_artifact }}
           path: ${{ runner.temp }}/application-registry
 
       - name: Verify candidate build identity and start read-only local registry
@@ -322,29 +329,16 @@ jobs:
         if: needs.build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: application-build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.build_artifact }}
           path: ${{ runner.temp }}/application-build
 
-      - name: Download core shard evidence
+      - name: Download shard evidence
         if: needs.build.result == 'success' && needs.shard.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: application-shard-core-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/application-shards/core
-
-      - name: Download workflows shard evidence
-        if: needs.build.result == 'success' && needs.shard.result == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: application-shard-workflows-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/application-shards/workflows
-
-      - name: Download rq2-workers shard evidence
-        if: needs.build.result == 'success' && needs.shard.result == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: application-shard-rq2-workers-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/application-shards/rq2-workers
+          pattern: application-shard-*-${{ github.run_id }}-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/application-shards
 
       - name: Converge and cross-verify shard receipts
         id: converge
@@ -354,6 +348,8 @@ jobs:
           python -m qualification.application.converge \
             --build-dir "$RUNNER_TEMP/application-build" \
             --shards-dir "$RUNNER_TEMP/application-shards" \
+            --run-id "$GITHUB_RUN_ID" \
+            --max-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/application-evidence"
 
       - name: Upload application receipts and build identity
@@ -370,6 +366,7 @@ jobs:
             ${{ runner.temp }}/application-build/validation-intent.txt
             ${{ runner.temp }}/application-build/resource-profile.txt
           if-no-files-found: warn
+          overwrite: true
           retention-days: 14
 
       - name: Record bounded direct execution facts

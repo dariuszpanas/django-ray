@@ -574,3 +574,75 @@ def test_shard_generation_commands_and_non_core_skips(capsys, tmp_path):
         "shard": "workflows",
     }
     validate_live_admin_assets({}, shard="rq2-workers")
+
+
+def test_converge_resolves_latest_shard_attempt_across_partial_reruns(sharded_workspace, tmp_path):
+    import shutil
+
+    _tmp, build_dir, flat_shards, _output_dir = sharded_workspace
+    downloaded = tmp_path / "downloaded-shards"
+    downloaded.mkdir()
+    run_id = 46219999999
+    shutil.copytree(flat_shards / "core", downloaded / f"application-shard-core-{run_id}-1")
+    shutil.copytree(
+        flat_shards / "rq2-workers", downloaded / f"application-shard-rq2-workers-{run_id}-1"
+    )
+    # Simulate workflows failing on attempt 1 and passing on partial rerun attempt 2.
+    failed_attempt = downloaded / f"application-shard-workflows-{run_id}-1"
+    failed_attempt.mkdir()
+    (failed_attempt / "summary.json").write_text(json.dumps({"status": "failed"}), encoding="utf-8")
+    shutil.copytree(
+        flat_shards / "workflows", downloaded / f"application-shard-workflows-{run_id}-2"
+    )
+
+    output_dir = tmp_path / "out"
+    assert (
+        conv.main(
+            [
+                "--build-dir",
+                str(build_dir),
+                "--shards-dir",
+                str(downloaded),
+                "--run-id",
+                str(run_id),
+                "--max-attempt",
+                "2",
+                "--output",
+                str(output_dir),
+            ]
+        )
+        == 0
+    )
+    summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "passed"
+    assert set(summary["shards"]) == {"core", "workflows", "rq2-workers"}
+
+    # Attempt exceeding --max-attempt fails closed.
+    with pytest.raises(ValueError, match="exceeds current attempt"):
+        conv.converge(
+            build_dir=build_dir,
+            shards_dir=downloaded,
+            output_dir=tmp_path / "out-max",
+            run_id=run_id,
+            max_attempt=1,
+        )
+
+    # Providing only one of run_id / max_attempt fails closed.
+    with pytest.raises(ValueError, match="provided together"):
+        conv.converge(
+            build_dir=build_dir,
+            shards_dir=downloaded,
+            output_dir=tmp_path / "out-half",
+            run_id=run_id,
+        )
+
+    # Stray / mismatched run_id artifact directory fails closed.
+    (downloaded / "application-shard-core-999-1").mkdir()
+    with pytest.raises(ValueError, match="Unexpected shard artifact directory"):
+        conv.converge(
+            build_dir=build_dir,
+            shards_dir=downloaded,
+            output_dir=tmp_path / "out-stray",
+            run_id=run_id,
+            max_attempt=2,
+        )
