@@ -2,10 +2,36 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+from pathlib import Path
+
 import pytest
 
 from django_ray.models import RayTaskExecution, WorkflowProgressRunStorage
-from qualification.application.workflow_composite import verify_deployed_composite_publication
+from qualification.application.workflow_composite import (
+    _private_preparation_tmpdir,
+    verify_deployed_composite_publication,
+)
+
+
+def test_private_preparation_tmpdir_overrides_and_restores_cached_tempdir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    sentinel = str(tmp_path)
+    monkeypatch.setenv("TMPDIR", sentinel)
+    monkeypatch.setattr(tempfile, "tempdir", sentinel)
+
+    with _private_preparation_tmpdir() as private_dir:
+        assert private_dir != sentinel
+        assert os.environ.get("TMPDIR") == private_dir
+        assert tempfile.gettempdir() == private_dir
+        assert Path(private_dir).is_dir()
+
+    assert os.environ.get("TMPDIR") == sentinel
+    assert tempfile.tempdir == sentinel
+    assert not Path(private_dir).exists()
 
 
 def test_composite_probe_requires_qualification_settings(monkeypatch: pytest.MonkeyPatch) -> None:
