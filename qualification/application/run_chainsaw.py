@@ -301,6 +301,7 @@ def collect(
 
 def validate_live_admin_assets(receipts: dict[str, bytes]) -> None:
     """Require both identities on every current browser case in both generations."""
+    from qualification.application.workflow_browser import MAX_ASSET_BYTES
     from qualification.application.workflow_fixtures import workflow_cases
 
     baseline = None
@@ -342,7 +343,7 @@ def validate_live_admin_assets(receipts: dict[str, bytes]) -> None:
                         not isinstance(identity, dict)
                         or set(identity) != {"bytes", "sha256"}
                         or type(identity["bytes"]) is not int
-                        or not 0 < identity["bytes"] <= 64 * 1024
+                        or not 0 < identity["bytes"] <= MAX_ASSET_BYTES
                         or not isinstance(identity["sha256"], str)
                         or re.fullmatch(r"[0-9a-f]{64}", identity["sha256"]) is None
                     ):

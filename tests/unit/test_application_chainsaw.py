@@ -824,6 +824,34 @@ def test_live_collection_refuses_legacy_assets_and_assets_on_the_wrong_attempt()
         runner.validate_live_admin_assets(receipts)
 
 
+def test_live_collection_shares_workflow_browser_admin_asset_size_bound():
+    from qualification.application.workflow_browser import MAX_ASSET_BYTES
+
+    def _with_size(size: int) -> dict[str, bytes]:
+        receipts = current_asset_receipts()
+        updated: dict[str, bytes] = {}
+        for name, raw in receipts.items():
+            payload = json.loads(raw)
+
+            def _set_size(node: object) -> None:
+                if isinstance(node, dict):
+                    if "admin_assets" in node and isinstance(node["admin_assets"], dict):
+                        node["admin_assets"]["workflow_diagnostics.js"]["bytes"] = size
+                    for child in node.values():
+                        _set_size(child)
+                elif isinstance(node, list):
+                    for child in node:
+                        _set_size(child)
+
+            _set_size(payload)
+            updated[name] = json.dumps(payload).encode()
+        return updated
+
+    runner.validate_live_admin_assets(_with_size(MAX_ASSET_BYTES))
+    with pytest.raises(ValueError, match="Admin asset"):
+        runner.validate_live_admin_assets(_with_size(MAX_ASSET_BYTES + 1))
+
+
 def test_failure_diagnostics_exclude_resource_specs_and_bound_records(tmp_path, monkeypatch):
     item = {
         "metadata": {"name": "ray", "annotations": {"private": "excluded"}},
