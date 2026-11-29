@@ -14,13 +14,31 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ci-checkpoint:
+    name: Upgrade Native CI Checkpoint
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Require the current source Linux CI checkpoint
+        timeout-minutes: 36
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/wait_for_ci_checkpoint.py
+
   native:
     name: Upgrade Native (${{ matrix.recipe }})
     runs-on: ubuntu-latest
-    timeout-minutes: 76
+    timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 4
       matrix:
         include:
           - recipe: native
@@ -43,12 +61,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Require the current source Linux CI checkpoint
-        timeout-minutes: 36
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/wait_for_ci_checkpoint.py
 
       - name: Verify disposable runner capacity before building
         run: |
@@ -131,3 +143,20 @@ jobs:
             ${{ runner.temp }}/upgrade-baseline-sha256.txt
             ${{ runner.temp }}/upgrade-image.txt
             ${{ runner.temp }}/upgrade-execution.log
+
+  upgrade-native-gate:
+    name: Upgrade Native Gate
+    if: always()
+    needs: [ci-checkpoint, native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require exact-source CI checkpoint and all native recipes
+        env:
+          CI_CHECKPOINT_RESULT: ${{ needs.ci-checkpoint.result }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: |
+          if [[ "$CI_CHECKPOINT_RESULT" != "success" || "$NATIVE_RESULT" != "success" ]]; then
+            echo "::error::Upgrade Native Gate failed (ci-checkpoint=$CI_CHECKPOINT_RESULT, native=$NATIVE_RESULT)"
+            exit 1
+          fi

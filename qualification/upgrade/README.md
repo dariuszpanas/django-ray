@@ -164,9 +164,10 @@ receipts continue to report `complete_upgrade_gate: false`.
 
 `native.yaml` adds a sequential real-manager rehearsal on the same exact released
 and candidate wheels. The path-selected [Upgrade Native Qualification workflow](../../.github/workflows/upgrade-native-qualification.yml)
-runs Core, Jobs, Jobs manager crash and Core/Ray loss serially on disposable
-hosted Linux runners against the reviewed 0.7.1 baseline. It waits for the exact
-source CI Gate before building, checks runner capacity, and retains separate
+runs Core, Jobs, Jobs manager crash and Core/Ray loss in parallel across disposable
+hosted Linux runners against the reviewed 0.7.1 baseline while a companion
+checkpoint job enforces the exact-source CI Gate before the `Upgrade Native Gate`
+converges. Each recipe checks runner capacity and retains separate
 source, archive, image, log and runtime receipts for each scenario. Every runtime
 container retains the limits below and a 1,200-second execution deadline. A
 passing run qualifies these native assertions only; the remaining acceptance
