@@ -53,6 +53,9 @@ _ATTEMPT_ARCHIVE_READ_FIELDS = (
     "execution_protocol_version",
     "managed_with_django_ray_version",
     "executor_django_ray_version",
+    "ray_target_key",
+    "ray_job_id",
+    "ray_address",
     "started_at",
     "finished_at",
     "error_message",
@@ -78,6 +81,8 @@ _RETRY_ACCEPTED_READ_FIELDS = (
     "workflow_progress_summary_json",
     "queue_timeout_seconds",
     "ray_target_address",
+    "ray_target_pool",
+    "ray_target_key",
     "ray_job_id",
     "ray_address",
     "runtime_env_profile",
@@ -105,6 +110,7 @@ _NOTIFICATION_SNAPSHOT_FIELDS: tuple[str, ...] = (
     "priority",
     "run_after",
     "ray_target_address",
+    "ray_target_pool",
     "state",
     "attempt_number",
     "execution_generation",
@@ -132,6 +138,7 @@ _QUEUED_CANCEL_METADATA_READ_FIELDS: tuple[str, ...] = tuple(
             "priority",
             "run_after",
             "ray_target_address",
+            "ray_target_pool",
             "created_at",
             "claimed_by_worker",
             "cancellation_status",
@@ -305,6 +312,7 @@ def _schedule_lifecycle_notification(
                         "priority",
                         "run_after",
                         "ray_target_address",
+                        "ray_target_pool",
                         "created_at",
                         "claimed_by_worker",
                         "cancellation_status",
@@ -419,6 +427,7 @@ def start_task(
         current.workflow_run_id = None
         current.workflow_plan_selection = None
         promote_legacy_ray_target(current)
+        current.ray_target_key = None
         current.ray_job_id = None
         current.ray_job_request_reference = None
         current.ray_address = None
@@ -439,6 +448,7 @@ def start_task(
                 "workflow_progress_summary_json",
                 "workflow_run_id",
                 "workflow_plan_selection",
+                "ray_target_key",
                 "ray_job_id",
                 "ray_job_request_reference",
                 "ray_target_address",
@@ -497,8 +507,10 @@ def promote_legacy_ray_target(execution: RayTaskExecution) -> bool:
     Call this while the execution row is locked and before clearing its mutable
     submission handle. A missing job ID identifies a never-submitted legacy row;
     submitted Ray Job IDs use Ray's package-owned ``raysubmit_`` prefix.
+    Pooled executions (``ray_target_pool`` set) intentionally re-select from
+    their target pool on each attempt and are never pinned to one address.
     """
-    if execution.ray_target_address:
+    if execution.ray_target_address or getattr(execution, "ray_target_pool", None):
         return False
     address = execution.ray_address
     if not address or address == "auto":
@@ -815,9 +827,13 @@ def _persist_terminal_only_workflow_progress_summary(
 def _record_attempt(execution: RayTaskExecution) -> None:
     """Persist the current execution snapshot before it is overwritten."""
     defaults = {
+        "execution_generation": execution.execution_generation,
         "execution_protocol_version": execution.execution_protocol_version,
         "managed_with_django_ray_version": execution.managed_with_django_ray_version,
         "executor_django_ray_version": execution.executor_django_ray_version,
+        "ray_target_key": execution.ray_target_key,
+        "ray_job_id": execution.ray_job_id,
+        "ray_address": execution.ray_address,
         "state": execution.state,
         "started_at": execution.started_at,
         "finished_at": execution.finished_at,
@@ -1113,6 +1129,7 @@ def _request_task_retry(
         current.managed_with_django_ray_version = None
         current.executor_django_ray_version = None
         promote_legacy_ray_target(current)
+        current.ray_target_key = None
         current.ray_job_id = None
         current.ray_job_request_reference = None
         current.ray_address = None
@@ -1140,6 +1157,7 @@ def _request_task_retry(
                 "claimed_by_worker",
                 "managed_with_django_ray_version",
                 "executor_django_ray_version",
+                "ray_target_key",
                 "ray_job_id",
                 "ray_job_request_reference",
                 "ray_target_address",
@@ -1310,6 +1328,7 @@ def record_failure(
             current.claimed_by_worker = None
             current.managed_with_django_ray_version = None
             current.executor_django_ray_version = None
+            current.ray_target_key = None
             current.ray_job_id = None
             current.ray_job_request_reference = None
             current.ray_address = None
@@ -1340,6 +1359,7 @@ def record_failure(
                 "claimed_by_worker",
                 "managed_with_django_ray_version",
                 "executor_django_ray_version",
+                "ray_target_key",
                 "ray_job_id",
                 "ray_job_request_reference",
                 "ray_target_address",

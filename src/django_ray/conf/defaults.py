@@ -13,6 +13,7 @@ TARGET_STATES = frozenset({"active", "draining"})
 TARGET_WEIGHT_MAX = 10_000
 TARGET_PRIORITY_MIN = -100
 TARGET_PRIORITY_MAX = 100
+TARGET_POOL_MAX_TARGETS = 32
 
 DEFAULTS: dict[str, Any] = {
     # Ray connection

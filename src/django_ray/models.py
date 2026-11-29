@@ -265,6 +265,18 @@ class RayTaskExecution(models.Model):
         blank=True,
         help_text="Immutable Ray cluster target selected when this task was enqueued",
     )
+    ray_target_pool = models.CharField(
+        max_length=2500,
+        null=True,
+        blank=True,
+        help_text="Immutable JSON list of named Ray targets selected when this task was enqueued",
+    )
+    ray_target_key = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="Named Ray target key selected for the current attempt",
+    )
     ray_job_id = models.CharField(
         max_length=255,
         null=True,
@@ -506,6 +518,11 @@ class RayTaskExecution(models.Model):
                 fields=["result_reference"],
                 condition=models.Q(result_reference__isnull=False),
                 name="ray_task_result_ref_idx",
+            ),
+            models.Index(
+                fields=["ray_target_key"],
+                condition=models.Q(ray_target_key__isnull=False),
+                name="ray_task_target_key_idx",
             ),
         ]
         constraints = [
@@ -1175,6 +1192,12 @@ class TaskAttempt(models.Model):
         related_name="attempts",
     )
     attempt_number = models.PositiveIntegerField()
+    execution_generation = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Observed execution generation archived for this attempt",
+    )
     execution_protocol_version = models.PositiveSmallIntegerField(
         default=EXECUTION_PROTOCOL_VERSION,
         db_default=EXECUTION_PROTOCOL_VERSION,
@@ -1195,6 +1218,27 @@ class TaskAttempt(models.Model):
         blank=True,
         editable=False,
         help_text="Diagnostic django-ray package version that executed this attempt",
+    )
+    ray_target_key = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Observed named Ray target key archived for this attempt",
+    )
+    ray_job_id = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Observed Ray Job ID archived for this attempt",
+    )
+    ray_address = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Observed Ray cluster address archived for this attempt",
     )
     state = models.CharField(max_length=20, choices=TaskState.choices)
     started_at = models.DateTimeField(null=True, blank=True)

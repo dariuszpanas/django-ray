@@ -10,8 +10,9 @@ are never persisted to the database and are omitted from ``repr()`` output.
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ImproperlyConfigured
 
 from django_ray.conf.defaults import (
+    TARGET_POOL_MAX_TARGETS,
     TARGET_PRIORITY_MAX,
     TARGET_PRIORITY_MIN,
     TARGET_STATES,
@@ -460,13 +462,105 @@ def resolve_target_http_policy(
     return matches[0].http_policy
 
 
+def normalize_target_pool(
+    raw_targets: object,
+    *,
+    config: Mapping[str, Any] | None,
+    setting_name: str = "TASKS backend OPTIONS['RAY_TARGETS']",
+) -> tuple[str, ...]:
+    """Validate an ordered non-empty pool of named target keys against ``TARGETS``."""
+    if isinstance(raw_targets, (str, bytes)) or not isinstance(raw_targets, Sequence):
+        raise ImproperlyConfigured(
+            f"django-ray: {setting_name} must be a non-empty sequence of target key strings"
+        )
+    if not raw_targets:
+        raise ImproperlyConfigured(
+            f"django-ray: {setting_name} must contain at least one named Ray target"
+        )
+    if len(raw_targets) > TARGET_POOL_MAX_TARGETS:
+        raise ImproperlyConfigured(
+            f"django-ray: {setting_name} must contain at most {TARGET_POOL_MAX_TARGETS} targets"
+        )
+
+    configured_targets = parse_targets_config(config)
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in raw_targets:
+        if type(item) is not str or not _TARGET_KEY_PATTERN.fullmatch(item):
+            raise ImproperlyConfigured(
+                f"django-ray: {setting_name} target key {item!r} must match "
+                "'^[a-z0-9][a-z0-9_.-]{0,63}$'"
+            )
+        if item in seen:
+            raise ImproperlyConfigured(
+                f"django-ray: {setting_name} contains duplicate target key {item!r}"
+            )
+        if item not in configured_targets:
+            raise ImproperlyConfigured(
+                f"django-ray: {setting_name} references unknown Ray target {item!r} "
+                "not defined in DJANGO_RAY['TARGETS']"
+            )
+        seen.add(item)
+        normalized.append(item)
+    return tuple(normalized)
+
+
+def encode_target_pool(target_keys: Sequence[str]) -> str:
+    """Serialize validated target-pool keys into canonical compact JSON."""
+    if isinstance(target_keys, (str, bytes)) or not isinstance(target_keys, Sequence):
+        raise ValueError("target_keys must be a sequence of target key strings")
+    if not target_keys or len(target_keys) > TARGET_POOL_MAX_TARGETS:
+        raise ValueError(
+            f"target_keys must contain between 1 and {TARGET_POOL_MAX_TARGETS} target keys"
+        )
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for key in target_keys:
+        if type(key) is not str or not _TARGET_KEY_PATTERN.fullmatch(key):
+            raise ValueError(f"invalid Ray target key {key!r}")
+        if key in seen:
+            raise ValueError(f"duplicate Ray target key {key!r}")
+        seen.add(key)
+        normalized.append(key)
+    return json.dumps(normalized, separators=(",", ":"))
+
+
+def decode_target_pool(raw_pool: str | None) -> tuple[str, ...]:
+    """Decode and strictly validate a persisted ``ray_target_pool`` JSON string."""
+    if raw_pool is None or raw_pool == "":
+        return ()
+    if type(raw_pool) is not str:
+        raise ValueError("ray_target_pool must be a JSON string or None")
+    try:
+        decoded = json.loads(raw_pool)
+    except ValueError as error:
+        raise ValueError("ray_target_pool is not valid JSON") from error
+    if not isinstance(decoded, list) or not decoded or len(decoded) > TARGET_POOL_MAX_TARGETS:
+        raise ValueError(
+            f"ray_target_pool must decode to a list of 1..{TARGET_POOL_MAX_TARGETS} target keys"
+        )
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for key in decoded:
+        if type(key) is not str or not _TARGET_KEY_PATTERN.fullmatch(key):
+            raise ValueError(f"ray_target_pool contains invalid target key {key!r}")
+        if key in seen:
+            raise ValueError(f"ray_target_pool contains duplicate target key {key!r}")
+        seen.add(key)
+        normalized.append(key)
+    return tuple(normalized)
+
+
 __all__ = [
     "RayTargetConfig",
     "RayTargetHttpPolicy",
     "TargetHttpPolicyAmbiguityError",
     "canonical_target_address",
+    "decode_target_pool",
+    "encode_target_pool",
     "get_target_config",
     "iter_target_trusted_addresses",
+    "normalize_target_pool",
     "parse_targets_config",
     "resolve_target_http_policy",
     "validate_targets_config",

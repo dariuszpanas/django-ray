@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -31,6 +31,7 @@ class SubmissionHandle:
     ray_job_id: str
     ray_address: str
     submitted_at: datetime
+    ray_target_key: str | None = field(default=None, kw_only=True)
 
 
 @dataclass

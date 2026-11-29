@@ -808,15 +808,25 @@ class RayJobRunner(BaseRunner):
 
             newly_reserved = current.ray_job_id is None
             if newly_reserved:
-                if current.ray_address is not None or current.ray_job_request_reference is not None:
+                if (
+                    current.ray_address is not None
+                    or current.ray_target_key is not None
+                    or current.ray_job_request_reference is not None
+                ):
                     raise RayJobRequestPreparationError(
                         RayJobRequestPreparationRejection.BINDING_MISMATCH
                     )
+                current.ray_target_key = handle.ray_target_key
                 current.ray_job_id = handle.ray_job_id
                 current.ray_address = handle.ray_address
-                current.save(update_fields=["ray_job_id", "ray_address"], using=database)
+                current.save(
+                    update_fields=["ray_target_key", "ray_job_id", "ray_address"],
+                    using=database,
+                )
             elif (
-                current.ray_job_id != handle.ray_job_id or current.ray_address != handle.ray_address
+                current.ray_job_id != handle.ray_job_id
+                or current.ray_address != handle.ray_address
+                or current.ray_target_key != handle.ray_target_key
             ):
                 raise RayJobRequestPreparationError(
                     RayJobRequestPreparationRejection.BINDING_MISMATCH
