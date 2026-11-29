@@ -1218,3 +1218,58 @@ def test_current_core_state_record_is_accepted_by_both_closed_consumers(generati
     value = json.loads(raw)
     assert passed_receipt(value) is value
     assert runner.parse_receipts(raw, (f"{generation}-core",)) == {f"{generation}-core": raw}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "    sink.go:61: " + "\b" * 12 + "| 03:51:13 | test | step | TRY | BEGIN |\n",
+            "    | 03:51:13 | test | step | TRY | BEGIN |\n",
+        ),
+        (
+            "    sink.go:123: " + "\b" * 12 + "| 03:51:13 | test | step | CREATE | OK |\n",
+            "    | 03:51:13 | test | step | CREATE | OK |\n",
+        ),
+        ("abx\bc\n", "abc\n"),
+        ("\b\bhello\n", "hello\n"),
+        ("=== RUN   chainsaw\n", "=== RUN   chainsaw\n"),
+    ],
+)
+def test_normalize_chainsaw_log_line_applies_backspace_erasure(raw, expected):
+    cleaned = runner.normalize_chainsaw_log_line(raw)
+    assert cleaned == expected
+    assert "\x08" not in cleaned
+
+
+def test_run_test_streams_and_normalizes_chainsaw_stdout_and_stderr(capsys):
+    import threading
+
+    script = (
+        "import sys; "
+        "sys.stdout.write('    sink.go:61: ' + '\\b' * 12 + '| 03:51:13 | core | TRY | BEGIN |\\n'); "
+        "sys.stdout.flush(); "
+        "sys.stderr.write('    sink.go:61: ' + '\\b' * 12 + '| 03:51:14 | core | TRY | DONE |\\n'); "
+        "sys.stderr.flush()"
+    )
+    runner.run_test([sys.executable, "-c", script], ["kubectl"], "owned", deadline_seconds=30)
+    output = capsys.readouterr().out
+    assert "\x08" not in output
+    assert "sink.go:61:" not in output
+    assert "    | 03:51:13 | core | TRY | BEGIN |\n" in output
+    assert "    | 03:51:14 | core | TRY | DONE |\n" in output
+    assert not any(t.name == "chainsaw-output" and t.is_alive() for t in threading.enumerate())
+
+
+def test_run_test_flushes_normalized_output_on_nonzero_exit(capsys):
+    script = (
+        "import sys; "
+        "sys.stdout.write('    sink.go:61: ' + '\\b' * 12 + '| 03:51:15 | core | ERROR |\\n'); "
+        "sys.stdout.flush(); "
+        "raise SystemExit(1)"
+    )
+    with pytest.raises(RuntimeError, match="Chainsaw failed"):
+        runner.run_test([sys.executable, "-c", script], ["kubectl"], "owned", deadline_seconds=30)
+    output = capsys.readouterr().out
+    assert "\x08" not in output
+    assert output == "    | 03:51:15 | core | ERROR |\n"

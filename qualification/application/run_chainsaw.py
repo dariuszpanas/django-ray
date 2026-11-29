@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
 import secrets
 import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -576,11 +579,60 @@ def diagnose_progress_actors(kubectl, namespace: str, output: Path, pods: list) 
         print("Could not retain bounded actor diagnostics", flush=True)
 
 
+def normalize_chainsaw_log_line(line: str) -> str:
+    """Apply Chainsaw's terminal backspace erasure so CI logs stay readable."""
+    if "\x08" not in line:
+        return line
+    line = re.sub(r"sink\.go:\d+: ?\x08+", "", line)
+    if "\x08" not in line:
+        return line
+    cleaned: list[str] = []
+    for ch in line:
+        if ch == "\x08":
+            if cleaned and cleaned[-1] != "\n":
+                cleaned.pop()
+        else:
+            cleaned.append(ch)
+    return "".join(cleaned)
+
+
+def _forward_chainsaw_output(stream: io.TextIOBase) -> None:
+    try:
+        for line in stream:
+            sys.stdout.write(normalize_chainsaw_log_line(line))
+            sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
 def run_test(
     command, kubectl, namespace: str, *, deadline_seconds: int = APPLICATION_SECONDS
 ) -> None:
     """Keep progress visible and stop on crashed containers instead of readiness timeout."""
-    process = subprocess.Popen(command, stderr=subprocess.STDOUT)
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    reader: threading.Thread | None = None
+    stream = getattr(process, "stdout", None)
+    if isinstance(stream, io.TextIOBase):
+        reader = threading.Thread(
+            target=_forward_chainsaw_output,
+            args=(stream,),
+            name="chainsaw-output",
+            daemon=True,
+        )
+        reader.start()
     deadline = time.monotonic() + deadline_seconds
     try:
         while True:
@@ -643,6 +695,8 @@ def run_test(
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
+        if reader is not None:
+            reader.join(timeout=5)
 
 
 def caller_kubeconfig_paths() -> str:
