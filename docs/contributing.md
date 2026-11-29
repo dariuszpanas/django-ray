@@ -1,8 +1,10 @@
 # Contributing
 
-Required Linux CI executes the portable test suite directly through `pyrn` and
-validates conditional deployed qualifications through `Qualification Gate`. The
-retired advisory test-planning and `pyrn` shadow workflows have been removed.
+Required Linux CI executes the primary test lanes directly through `pyrn`
+(keeping required `real_ray` execution wrapped in `scripts/observe_pytest_exit.py`
+for native shutdown diagnostics) and validates conditional deployed
+qualifications through `Qualification Gate`. The retired advisory test-planning
+and `pyrn` shadow workflows have been removed.
 
 Pull-request CI preserves full cold-suite coverage verification while accelerating
 non-coverage lanes with fail-closed symbol-level TIA and CAS caching:
@@ -263,22 +265,28 @@ developer hosts, use focused resource-free selections such as
 `uv run pytest tests/unit/test_makefile_test_targets.py` and hosted Linux CI.
 
 ```bash
-# All tests
+# All tests (primary pyrn test runner; override PYRN=pyrn to use a global binary)
 make test
 
-# Default-resource local subset with four pytest-xdist workers
+# Fast default-resource portable subset with pyrn
+uv run make test-pyrn
+
+# Symbol-level TIA-selected portable subset with pyrn
+uv run make test-pyrn-tia
+
+# Legacy pytest-xdist fallback for the default-resource local subset
 uv run make test-xdist
 
-# Override the local worker count when useful
+# Override the local xdist worker count when using the fallback
 uv run make test-xdist TEST_XDIST_WORKERS=8
 
-# Unit tests only
+# Unit tests only (via pyrn)
 make test-unit
 
-# Integration tests only
+# Integration tests only (via pyrn)
 make test-integration
 
-# With coverage
+# With coverage and declared CI floors (via pyrn)
 uv run make test-cov
 ```
 
@@ -560,7 +568,7 @@ CI strategy:
 - The generic-cluster submission smoke derives its remote package list from the testproject's
   declared `project` RuntimeEnv profile. Testproject-only applications such as Unfold therefore
   remain explicit remote dependencies instead of being supplied accidentally by the CI runner.
-- The three declared scenarios run sequentially against that one cluster but in fresh pytest
+- The four declared scenarios run sequentially against that one cluster in fresh `pyrn`
   processes, so the deliberate Ray Client disconnect cannot contaminate the following scenario.
   A process still running after 90 seconds emits a Python thread dump. If it remains running after
   165 seconds it receives `TERM`, and if it still does not exit it is forcibly killed 15 seconds

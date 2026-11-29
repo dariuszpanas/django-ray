@@ -31,13 +31,29 @@ def test_xdist_target_parallelizes_only_ordinary_local_tests() -> None:
     assert "--dist" not in target
 
 
-def test_ci_target_remains_serial_and_independent_of_local_xdist() -> None:
+def test_ci_target_uses_pyrn_and_remains_independent_of_local_xdist() -> None:
     makefile = MAKEFILE.read_text(encoding="utf-8")
     target = _target_body(makefile, "ci")
 
+    assert "$(PYRN) run --repo ." in target
     assert "test-xdist" not in target
     assert "pytest -n" not in target
     assert "--execution xdist" not in target
+
+
+def test_primary_make_test_targets_use_pyrn() -> None:
+    makefile = MAKEFILE.read_text(encoding="utf-8")
+    for name in (
+        "test",
+        "test-unit",
+        "test-integration",
+        "test-postgres",
+        "test-testproject",
+        "test-cov",
+        "ci",
+    ):
+        target = _target_body(makefile, name)
+        assert "$(PYRN) run --repo ." in target, name
 
 
 def test_postgres_target_uses_marker_driven_discovery_for_all_pg_tests() -> None:
@@ -46,7 +62,8 @@ def test_postgres_target_uses_marker_driven_discovery_for_all_pg_tests() -> None
 
     assert target.strip("\n").splitlines() == [
         "\tpython scripts/require_linux.py",
-        "\tpython -m pytest tests -m postgresql -vv --durations=20",
+        "\t$(PYRN) run --repo . -w 1 --role verify --tier full --test-timeout 180 \\",
+        "\t\t--fail-on-empty tests -m postgresql -vv --durations=20",
     ]
     for migration_test in (
         "tests/integration/test_ray_task_target_execution_evidence_migration.py",

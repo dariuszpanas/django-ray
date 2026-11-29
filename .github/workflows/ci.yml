@@ -216,12 +216,20 @@ jobs:
         timeout-minutes: 2
         env:
           DJANGO_RAY_REQUIRE_NATIVE_DEBUGGER: "1"
-        run: >-
-          uv run --python ${{ matrix.python-version }} python -m pytest
-          tests/unit/test_observe_pytest_exit.py -q
+        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        with:
+          command: run
+          repo: .
+          python: .venv/bin/python
+          workers: "1"
+          role: verify
+          tier: full
+          quiet: "true"
+          metrics-kv: "false"
+          targets: tests/unit/test_observe_pytest_exit.py
 
       - name: Run portable tests with pyrn
-        uses: dariuszpanas/pyrn@2fcaa3619972e5da254a66ce2aaf8f3e880e5ec5 # v0.2.3
+        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
         with:
           command: run
           repo: .
@@ -416,12 +424,28 @@ jobs:
       - name: Run PostgreSQL coordination and polling tests
         env:
           COVERAGE_CORE: "sysmon"
-        run: >-
-          uv run --no-sync --python 3.12 python -m pytest tests -m postgresql
-          -vv --durations=20
-          --cov=src --cov-config=pyproject.toml
-          --cov-report=xml:coverage-postgres.xml --cov-report=term
-          --cov-fail-under=0
+        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        with:
+          command: run
+          repo: .
+          python: .venv/bin/python
+          workers: "1"
+          role: verify
+          tier: full
+          markers: postgresql
+          verbose: "2"
+          top-slow: "20"
+          test-timeout: "180"
+          cov-sysmon: "true"
+          cov-source: src
+          cov-config: pyproject.toml
+          cov-report: |
+            xml:coverage-postgres.xml
+            term
+          cov-fail-under: "0"
+          fail-on-empty: "true"
+          metrics-kv: "true"
+          targets: tests
 
       - name: Upload PostgreSQL coverage evidence
         if: always()
@@ -629,6 +653,14 @@ jobs:
             exit 1
           fi
 
+      - name: Set up pyrn
+        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        with:
+          command: doctor
+          repo: .
+          python: .venv/bin/python
+          role: verify
+
       - name: Run isolated live cluster fault scenarios
         run: |
           live_cluster_scenarios=(
@@ -643,8 +675,11 @@ jobs:
             started_at="$(date +%s)"
             set +e
             timeout --signal=TERM --kill-after=15s 165s \
-              .venv/bin/python -m pytest "$scenario" -m live_cluster -vv -s \
-              --setup-show -o faulthandler_timeout=90
+              pyrn run --repo . --python .venv/bin/python \
+              -w 1 --role verify --tier full --test-timeout 180 \
+              --fail-on-empty \
+              "$scenario" -m live_cluster -vv -s \
+              -o faulthandler_timeout=90 -- --setup-show
             status="$?"
             set -e
             elapsed_seconds="$(( $(date +%s) - started_at ))"
@@ -749,7 +784,7 @@ jobs:
             pyrn-cas-v1-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-
 
       - name: Run tooling tests with pyrn
-        uses: dariuszpanas/pyrn@2fcaa3619972e5da254a66ce2aaf8f3e880e5ec5 # v0.2.3
+        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
         with:
           command: run
           repo: .
@@ -765,7 +800,7 @@ jobs:
           markers: tooling and not repo_policy and not live_cluster and not real_ray and (not postgresql or sqlite_compatible)
 
       - name: Run repo-policy tests without TIA or cache
-        uses: dariuszpanas/pyrn@2fcaa3619972e5da254a66ce2aaf8f3e880e5ec5 # v0.2.3
+        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
         with:
           command: run
           repo: .
@@ -788,13 +823,25 @@ jobs:
       - name: Validate sample project
         run: uv run make test-testproject
 
+      - name: Install sample extra dependencies
+        run: uv sync --frozen --extra sample
+
       - name: Verify bounded single-worker recycle mechanism
         timeout-minutes: 2
         env:
           REQUIRE_HTTP_RECYCLE_PROOF: "1"
-        run: >-
-          uv run --frozen --extra sample pytest
-          tests/unit/test_http_recycle_probe.py -q -s
+        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        with:
+          command: run
+          repo: .
+          python: .venv/bin/python
+          workers: "1"
+          role: verify
+          tier: full
+          quiet: "true"
+          no-capture: "true"
+          metrics-kv: "false"
+          targets: tests/unit/test_http_recycle_probe.py
 
       - name: Validate suite taxonomy inventory
         run: >-
@@ -941,7 +988,7 @@ jobs:
         env:
           PYTHONFAULTHANDLER: "1"
           RAY_ENABLE_UV_RUN_RUNTIME_ENV: "0"
-        uses: dariuszpanas/pyrn@2fcaa3619972e5da254a66ce2aaf8f3e880e5ec5 # v0.2.3
+        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
         with:
           command: run
           repo: .

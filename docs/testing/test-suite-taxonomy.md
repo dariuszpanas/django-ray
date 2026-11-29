@@ -5,10 +5,12 @@ The pytest suite is classified by the resources and isolation each case requires
 is the shared selection contract for source-fenced serial inventory evidence. Its current callers
 are the collection-only `Validate suite taxonomy inventory` step in the blocking
 `Testproject & Tooling` job (`scripts/test_suite_inventory.py collect`), `make test-suite-inventory`,
-and deliberate local serial resource-lane observations. Ordinary CI test execution in the blocking
-`Test (Python 3.12–3.14)` jobs runs portable tests directly through `pyrn` and required `real_ray`
-tests through `scripts/observe_pytest_exit.py` rather than the retired manifest runner. The manifest
-does not schedule ordinary pytest runs, control `test-xdist`, or define marker-derived CI shards.
+and deliberate local serial resource-lane observations. Ordinary CI test execution runs the primary test lanes (`Test (Python 3.12–3.14)` portable tests,
+`PostgreSQL Coordination & Polling`, `Live Cluster Fault Tests`, `Testproject & Tooling`, and
+`Dependencies`) through `pyrn`, keeping required `real_ray` tests wrapped in
+`scripts/observe_pytest_exit.py` for native shutdown diagnostics rather than the retired manifest
+runner. The manifest does not schedule ordinary `pyrn`/pytest runs, control `test-xdist`, or define
+marker-derived CI shards.
 Directory names still describe test intent, but they do not determine whether a case can run
 concurrently.
 

@@ -361,10 +361,11 @@ Commit spelling through YAGA is qualified separately under issue #521.
 
 ## Conditional qualification merge gate
 
-Required Linux CI runs the portable suite directly through `pyrn` and
-validates required path-selected qualifications through `Qualification Gate`.
-The retired advisory test-planning and `pyrn` shadow workflows are no longer
-executed on pull requests.
+Required Linux CI runs the primary test lanes directly through `pyrn` (keeping
+the `real_ray` lane wrapped in `scripts/observe_pytest_exit.py` for native exit
+diagnostics) and validates required path-selected qualifications through
+`Qualification Gate`. The retired advisory test-planning and `pyrn` shadow
+workflows are no longer executed on pull requests.
 
 `Qualification Gate` is the single required aggregate for path-selected application,
 native upgrade (all four recipes), latency, cancellation and monitoring qualification. Keep `CI Gate` and

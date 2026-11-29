@@ -744,7 +744,7 @@ def test_supported_python_matrix_keeps_visible_interpreter_boundaries() -> None:
     assert matrix == {"python-version": ["3.12", "3.13", "3.14"]}
     portable = steps["Run portable tests with pyrn"]
     assert "if" not in portable
-    assert portable["uses"] == "dariuszpanas/pyrn@2fcaa3619972e5da254a66ce2aaf8f3e880e5ec5"
+    assert portable["uses"] == "dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd"
     assert portable["with"]["command"] == "run"
     assert portable["with"]["workers"] == "4"
     assert portable["with"]["role"] == "verify"
@@ -809,7 +809,12 @@ def test_supported_python_matrix_keeps_visible_interpreter_boundaries() -> None:
     assert "continue-on-error" not in debugger
     assert smoke["timeout-minutes"] == "2"
     assert smoke["env"]["DJANGO_RAY_REQUIRE_NATIVE_DEBUGGER"] == "1"
-    assert "tests/unit/test_observe_pytest_exit.py" in smoke["run"]
+    assert smoke["uses"] == "dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd"
+    assert smoke["with"]["command"] == "run"
+    assert smoke["with"]["workers"] == "1"
+    assert smoke["with"]["tier"] == "full"
+    assert smoke["with"]["quiet"] == "true"
+    assert smoke["with"]["targets"] == "tests/unit/test_observe_pytest_exit.py"
     names = list(steps)
     assert (
         names.index("Install native shutdown debugger")
@@ -912,7 +917,7 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
     assert restore["if"] == "github.event_name == 'pull_request'"
     assert restore["uses"] == "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
     tooling = steps["Run tooling tests with pyrn"]
-    assert tooling["uses"] == "dariuszpanas/pyrn@2fcaa3619972e5da254a66ce2aaf8f3e880e5ec5"
+    assert tooling["uses"] == "dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd"
     assert tooling["with"]["tier"] == (
         "${{ github.event_name == 'pull_request' && 'strict' || 'full' }}"
     )
@@ -924,7 +929,7 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
         == "tooling and not repo_policy and not live_cluster and not real_ray and (not postgresql or sqlite_compatible)"
     )
     repo_policy = steps["Run repo-policy tests without TIA or cache"]
-    assert repo_policy["uses"] == "dariuszpanas/pyrn@2fcaa3619972e5da254a66ce2aaf8f3e880e5ec5"
+    assert repo_policy["uses"] == "dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd"
     assert repo_policy["with"]["tier"] == "full"
     assert repo_policy["with"]["tia"] == "false"
     assert repo_policy["with"]["cache"] == "false"
@@ -937,7 +942,7 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
     assert save["uses"] == "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
     deps_steps = {step.get("name"): step for step in jobs["dependency-compatibility"]["steps"]}
     deps_run = deps_steps["Run tests"]
-    assert deps_run["uses"] == "dariuszpanas/pyrn@2fcaa3619972e5da254a66ce2aaf8f3e880e5ec5"
+    assert deps_run["uses"] == "dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd"
     assert deps_run["with"]["cache"] == "true"
     assert deps_run["with"]["cache-dir"] == "${{ runner.temp }}/pyrn-cache"
     assert deps_run["with"]["tia"] == (
@@ -951,11 +956,27 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
         "name": "Validate sample project",
         "run": "uv run make test-testproject",
     }
+    assert steps["Install sample extra dependencies"] == {
+        "name": "Install sample extra dependencies",
+        "run": "uv sync --frozen --extra sample",
+    }
     assert steps["Verify bounded single-worker recycle mechanism"] == {
         "name": "Verify bounded single-worker recycle mechanism",
         "timeout-minutes": "2",
         "env": {"REQUIRE_HTTP_RECYCLE_PROOF": "1"},
-        "run": "uv run --frozen --extra sample pytest tests/unit/test_http_recycle_probe.py -q -s",
+        "uses": "dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd",
+        "with": {
+            "command": "run",
+            "repo": ".",
+            "python": ".venv/bin/python",
+            "workers": "1",
+            "role": "verify",
+            "tier": "full",
+            "quiet": "true",
+            "no-capture": "true",
+            "metrics-kv": "false",
+            "targets": "tests/unit/test_http_recycle_probe.py",
+        },
     }
     assert live_cluster["name"] == "Live Cluster Fault Tests"
     assert "concurrency" not in live_cluster
@@ -963,9 +984,21 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
     pg_steps = {step.get("name"): step for step in postgresql["steps"]}
     pg_run_step = pg_steps["Run PostgreSQL coordination and polling tests"]
     assert pg_run_step["env"] == {"COVERAGE_CORE": "sysmon"}
-    assert "python -m pytest tests -m postgresql" in pg_run_step["run"]
-    assert "--cov=src" in pg_run_step["run"]
-    assert "--cov-report=xml:coverage-postgres.xml" in pg_run_step["run"]
+    assert pg_run_step["uses"] == "dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd"
+    assert pg_run_step["with"]["command"] == "run"
+    assert pg_run_step["with"]["workers"] == "1"
+    assert pg_run_step["with"]["tier"] == "full"
+    assert pg_run_step["with"]["markers"] == "postgresql"
+    assert pg_run_step["with"]["targets"] == "tests"
+    assert pg_run_step["with"]["cov-sysmon"] == "true"
+    assert pg_run_step["with"]["cov-source"] == "src"
+    assert pg_run_step["with"]["cov-config"] == "pyproject.toml"
+    assert pg_run_step["with"]["cov-report"].splitlines() == [
+        "xml:coverage-postgres.xml",
+        "term",
+    ]
+    assert pg_run_step["with"]["cov-fail-under"] == "0"
+    assert pg_run_step["with"]["fail-on-empty"] == "true"
     pg_upload_step = pg_steps["Upload PostgreSQL coverage evidence"]
     assert pg_upload_step["if"] == "always()"
     assert pg_upload_step["with"]["path"] == "coverage-postgres.xml"
@@ -974,9 +1007,9 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
         MAKEFILE.read_text(encoding="utf-8"),
     )
     assert postgres_target is not None
-    assert "python -m pytest tests -m postgresql -vv --durations=20" in postgres_target.group(
-        "recipe"
-    )
+    postgres_recipe = postgres_target.group("recipe")
+    assert "$(PYRN) run --repo . -w 1 --role verify --tier full" in postgres_recipe
+    assert "--fail-on-empty tests -m postgresql -vv --durations=20" in postgres_recipe
     taxonomy = json.loads(TEST_SUITE_TAXONOMY.read_text(encoding="utf-8"))
     postgresql_lane = next(
         lane for lane in taxonomy["ci_lanes"] if lane["id"] == "postgresql-evidence"
@@ -1081,8 +1114,23 @@ def test_live_cluster_scenarios_are_process_isolated_bounded_and_visible() -> No
     python_setup_index, python_setup_step = indexed_steps["Set up Python"]
     install_index = indexed_steps["Install dependencies"][0]
     readiness_index, readiness_step = indexed_steps["Verify Ray Client readiness"]
+    pyrn_setup_index, pyrn_setup_step = indexed_steps["Set up pyrn"]
     scenario_index, step = indexed_steps["Run isolated live cluster fault scenarios"]
-    assert python_pin_index < python_setup_index < install_index < readiness_index < scenario_index
+    assert (
+        python_pin_index
+        < python_setup_index
+        < install_index
+        < readiness_index
+        < pyrn_setup_index
+        < scenario_index
+    )
+    assert pyrn_setup_step["uses"] == "dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd"
+    assert pyrn_setup_step["with"] == {
+        "command": "doctor",
+        "repo": ".",
+        "python": ".venv/bin/python",
+        "role": "verify",
+    }
 
     python_pin = python_pin_step["run"]
     assert "docker exec ray-head python" in python_pin
@@ -1141,7 +1189,7 @@ def test_live_cluster_scenarios_are_process_isolated_bounded_and_visible() -> No
         "test_cancellation_finalizes_live_pending_task",
     )
 
-    assert command.count(".venv/bin/python -m pytest") == 1
+    assert command.count("pyrn run --repo . --python .venv/bin/python") == 1
     assert 'for scenario in "${live_cluster_scenarios[@]}"; do' in command
     scenario_block = re.search(
         r"^live_cluster_scenarios=\(\n(?P<body>.*?)^\)\n",
@@ -1156,8 +1204,10 @@ def test_live_cluster_scenarios_are_process_isolated_bounded_and_visible() -> No
     declared_scenarios = tuple(line[1:-1] for line in scenario_lines)
     assert declared_scenarios == scenarios
     assert "timeout --signal=TERM --kill-after=15s 165s" in command
+    assert "-w 1 --role verify --tier full --test-timeout 180" in command
+    assert "--fail-on-empty" in command
     assert '"$scenario" -m live_cluster -vv -s' in command
-    assert "--setup-show -o faulthandler_timeout=90" in command
+    assert "-o faulthandler_timeout=90 -- --setup-show" in command
     assert "LIVE_CLUSTER_SCENARIO_START node_id=$scenario" in command
     assert "LIVE_CLUSTER_SCENARIO_PASS node_id=$scenario" in command
     assert "::error title=Live cluster scenario timed out::" in command
@@ -1631,6 +1681,24 @@ def test_workflows_pin_explicit_setup_uv_and_align_makefile_pyrn_version() -> No
     )
     assert makefile_pyrn_match is not None
     assert ci_pyrn_versions == {makefile_pyrn_match.group(1)}
+
+
+def test_pyrn_config_declares_external_resource_serial_and_taint_contracts() -> None:
+    from tests.conftest import EXTERNAL_RESOURCE_FIXTURE_MARKERS
+
+    pyrn_cfg = tomllib.loads((PROJECT_ROOT / ".pyrn.toml").read_text(encoding="utf-8"))
+    runner = pyrn_cfg["runner"]
+
+    assert set(runner["serial_markers"]) >= {"real_ray", "live_cluster", "postgresql"}
+    assert set(runner["tainted_markers"]) >= {
+        "real_ray",
+        "live_cluster",
+        "postgresql",
+        "compiled_graph_opt_in",
+    }
+    assert set(runner["tainted_fixtures"]) >= set(EXTERNAL_RESOURCE_FIXTURE_MARKERS) | {
+        "live_server"
+    }
 
 
 def test_linux_test_dockerfile_provisions_all_stage_executables() -> None:
