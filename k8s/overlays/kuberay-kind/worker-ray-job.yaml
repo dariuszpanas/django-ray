@@ -24,21 +24,54 @@ spec:
         queues: ray-data
         runner: ray-job
     spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: wait-for-postgres
           image: busybox:1.36
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           command:
             - sh
             - -c
             - until nc -z postgres-svc 5432; do echo waiting for postgres; sleep 2; done;
         - name: wait-for-ray-jobs
           image: busybox:1.36
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           command:
             - sh
             - -c
             - until nc -z ray-head-svc 8265; do echo waiting for ray jobs; sleep 2; done;
         - name: wait-for-runtime-env
           image: busybox:1.36
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           command:
             - sh
             - -c
@@ -52,6 +85,11 @@ spec:
         - name: django-ray-worker
           image: django-ray:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           command:
             - python
             - testproject/manage.py
@@ -77,6 +115,9 @@ spec:
               readOnly: true
             - name: payload-storage
               mountPath: /payload-storage
+            - name: result-storage
+              mountPath: /result-storage
+              subPath: results
           readinessProbe:
             exec:
               command:
@@ -95,7 +136,10 @@ spec:
               command:
                 - /bin/sh
                 - -c
-                - test -d /proc/1 && grep -q python /proc/1/cmdline
+                - >-
+                  test -r /proc/1/stat &&
+                  awk '{exit ($3=="Z"||$3=="X")?1:0}' /proc/1/stat &&
+                  tr '\0' ' ' < /proc/1/cmdline | grep -q django_ray_worker
             initialDelaySeconds: 30
             periodSeconds: 15
             timeoutSeconds: 5
@@ -134,5 +178,8 @@ spec:
           persistentVolumeClaim:
             claimName: runtime-env-pvc
         - name: payload-storage
+          persistentVolumeClaim:
+            claimName: payload-storage-pvc
+        - name: result-storage
           persistentVolumeClaim:
             claimName: payload-storage-pvc
