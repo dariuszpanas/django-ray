@@ -18,6 +18,7 @@ from uuid import UUID
 from qualification.application.http_context import HttpObserver
 from qualification.application.resource_profiles import select_profile
 from qualification.application.run_api import ApplicationHttp, ApplicationHttpError, read_token
+from qualification.application.workflow_browser import BrowserSession
 from qualification.application.workflow_fixtures import FIRST_WORKFLOW_TRIAL_NAMES
 
 LAYER = "first_workflow_pair"
@@ -36,36 +37,37 @@ def observe_pair(
 
     profile = select_profile(resource_profile, validation_intent)
     trials = []
-    for case in first_workflow_cases():
-        trial: dict = {"name": case.name, "status": "failed", "terminal_observed": False}
+    with BrowserSession():
+        for case in first_workflow_cases():
+            trial: dict = {"name": case.name, "status": "failed", "terminal_observed": False}
 
-        started = time.monotonic()
-        try:
-            trial["observations"] = execute_case(
-                request,
-                token=token,
-                case=case,
-                on_terminal=partial(trial.update, terminal_observed=True),
-            )
-            trial["status"] = "passed"
-        except Exception as error:
-            if isinstance(error, ApplicationHttpError):
-                trial["http_failure"] = error.diagnostic()
-            # Export fixed source locations, never raw task errors or credentials.
-            traceback = error.__traceback__
-            while traceback is not None:
-                module = traceback.tb_frame.f_globals.get("__name__", "")
-                if module.startswith("qualification.application."):
-                    trial["failure"] = {
-                        "module": module,
-                        "function": traceback.tb_frame.f_code.co_name,
-                        "line": traceback.tb_lineno,
-                    }
-                traceback = traceback.tb_next
-        trial["elapsed_seconds"] = round(time.monotonic() - started, 3)
-        trials.append(trial)
-        if not trial["terminal_observed"]:
-            break
+            started = time.monotonic()
+            try:
+                trial["observations"] = execute_case(
+                    request,
+                    token=token,
+                    case=case,
+                    on_terminal=partial(trial.update, terminal_observed=True),
+                )
+                trial["status"] = "passed"
+            except Exception as error:
+                if isinstance(error, ApplicationHttpError):
+                    trial["http_failure"] = error.diagnostic()
+                # Export fixed source locations, never raw task errors or credentials.
+                traceback = error.__traceback__
+                while traceback is not None:
+                    module = traceback.tb_frame.f_globals.get("__name__", "")
+                    if module.startswith("qualification.application."):
+                        trial["failure"] = {
+                            "module": module,
+                            "function": traceback.tb_frame.f_code.co_name,
+                            "line": traceback.tb_lineno,
+                        }
+                    traceback = traceback.tb_next
+            trial["elapsed_seconds"] = round(time.monotonic() - started, 3)
+            trials.append(trial)
+            if not trial["terminal_observed"]:
+                break
     return {
         "schema_version": 1,
         "layer": LAYER,
