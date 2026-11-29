@@ -307,6 +307,9 @@ class PreparedWorkflowProgressInitialPublication:
     _capability_handle: _CapabilityHandle | None = field(default=None, repr=False, compare=False)
 
 
+_AnyPreparedTopology = PreparedWorkflowProgressTopology | PreparedWorkflowProgressCompositeTopology
+
+
 @dataclass(frozen=True)
 class VerifiedWorkflowProgressTopology:
     """Bounded verified view of one stored immutable topology manifest."""
@@ -2172,7 +2175,11 @@ def prepare_workflow_progress_detail(
     )
 
 
-def _verify_prepared_topology(topology: PreparedWorkflowProgressTopology) -> None:
+def _verify_prepared_topology_common(
+    topology: _AnyPreparedTopology,
+    *,
+    require_observed_node_ids: bool,
+) -> None:
     _validate_run_identity(topology.identity)
     if (
         type(topology.topology_version) is not int
@@ -2304,7 +2311,6 @@ def _verify_prepared_topology(topology: PreparedWorkflowProgressTopology) -> Non
     decoded_bytes = len(topology.manifest_payload) + sum(page.decoded_bytes for page in pages)
     if (
         topology.node_ids != retained_node_ids
-        or not retained_node_ids.issubset(topology.observed_node_ids)
         or topology.node_kinds
         != tuple((str(record["node_id"]), str(record["kind"])) for record in node_records)
         or topology.map_node_ids
@@ -2313,12 +2319,25 @@ def _verify_prepared_topology(topology: PreparedWorkflowProgressTopology) -> Non
         != tuple((str(record["source"]), str(record["target"])) for record in edge_records)
         or topology.retained_node_count != len(node_records)
         or topology.retained_edge_count != len(edge_records)
-        or topology.observed_node_count < len(topology.observed_node_ids)
+        or type(topology.observed_node_count) is not int
+        or topology.observed_node_count < len(node_records)
+        or topology.observed_node_count > WORKFLOW_PROGRESS_IDENTITY_MAX_INTEGER
+        or type(topology.observed_edge_count) is not int
         or topology.observed_edge_count < len(edge_records)
+        or topology.observed_edge_count > WORKFLOW_PROGRESS_IDENTITY_MAX_INTEGER
         or topology.encoded_bytes != encoded_bytes
         or topology.decoded_bytes != decoded_bytes
     ):
         raise WorkflowProgressStorageError("prepared topology evidence is inconsistent")
+    if require_observed_node_ids:
+        if not isinstance(topology, PreparedWorkflowProgressTopology):
+            raise WorkflowProgressStorageError(
+                "prepared topology must use the package-owned evidence type"
+            )
+        if not retained_node_ids.issubset(
+            topology.observed_node_ids
+        ) or topology.observed_node_count < len(topology.observed_node_ids):
+            raise WorkflowProgressStorageError("prepared topology evidence is inconsistent")
     if encoded_bytes > WORKFLOW_PROGRESS_TOPOLOGY_MAX_ENCODED_BYTES:
         raise WorkflowProgressStorageLimitError("prepared topology exceeds the encoded limit")
     if decoded_bytes > WORKFLOW_PROGRESS_TOPOLOGY_MAX_DECODED_BYTES:
@@ -2329,6 +2348,81 @@ def _verify_prepared_topology(topology: PreparedWorkflowProgressTopology) -> Non
         for reason in topology.truncation_reasons
     ) or topology.truncation_reasons != tuple(sorted(set(topology.truncation_reasons))):
         raise WorkflowProgressStorageError("prepared topology truncation reasons are invalid")
+
+
+def _verify_prepared_topology(topology: PreparedWorkflowProgressTopology) -> None:
+    if not isinstance(topology, PreparedWorkflowProgressTopology):
+        raise WorkflowProgressStorageError(
+            "prepared topology must use the package-owned evidence type"
+        )
+    _verify_prepared_topology_common(topology, require_observed_node_ids=True)
+
+
+def _validate_prepared_initial_publication(
+    publication: Any,
+    *,
+    expected_identity: WorkflowRunIdentity | None = None,
+    summary: Mapping[str, Any] | None = None,
+) -> tuple[PreparedWorkflowProgressCompositeTopology, PreparedWorkflowProgressDetail]:
+    """Validate an exact factory-issued composite topology/detail pair without observed sets."""
+    if (
+        not isinstance(publication, PreparedWorkflowProgressInitialPublication)
+        or not isinstance(publication.topology, PreparedWorkflowProgressCompositeTopology)
+        or not isinstance(publication.detail, PreparedWorkflowProgressDetail)
+    ):
+        raise WorkflowProgressStorageError(
+            "prepared initial publication must use the package-owned composite type"
+        )
+    if not _prepared_initial_publication_capability_matches(publication):
+        raise WorkflowProgressStorageError(
+            "prepared initial publication must be an unmodified factory-issued pair"
+        )
+    if publication.reporting_policy not in {"full", "sampled", "terminal_only"}:
+        raise WorkflowProgressStorageError("workflow reporting policy is unsupported")
+    topology = publication.topology
+    detail = publication.detail
+    if expected_identity is not None and topology.identity != expected_identity:
+        raise WorkflowProgressStorageError(
+            "prepared initial publication identity does not match the publication run"
+        )
+    if summary is not None:
+        if not isinstance(summary, Mapping):
+            raise WorkflowProgressStorageError("workflow progress summary must be an object")
+        summary_detail = summary.get("detail")
+        if summary.get("reporting_policy") == "disabled" or (
+            isinstance(summary_detail, Mapping)
+            and summary_detail.get("availability")
+            in {
+                WorkflowProgressDetailAvailability.OMITTED_BY_POLICY.value,
+                WorkflowProgressDetailAvailability.DISABLED.value,
+            }
+        ):
+            raise WorkflowProgressStorageConflictError(
+                "summary-only workflow progress cannot publish detail storage"
+            )
+        if summary.get("reporting_policy") != publication.reporting_policy:
+            raise WorkflowProgressStorageConflictError(
+                "prepared initial publication reporting policy conflicts with workflow summary"
+            )
+    _verify_prepared_topology_common(topology, require_observed_node_ids=False)
+    _verify_prepared_detail(detail, identity=topology.identity)
+    if (
+        detail.observed_count != topology.observed_node_count
+        or not set(topology.truncation_reasons).issubset(detail.truncation_reasons)
+        or any(record.node_id not in topology.node_ids for record in detail.records)
+    ):
+        raise WorkflowProgressStorageError(
+            "prepared initial publication topology and detail evidence are inconsistent"
+        )
+    if (
+        topology.encoded_bytes + detail.encoded_bytes > WORKFLOW_PROGRESS_COMBINED_MAX_ENCODED_BYTES
+        or topology.decoded_bytes + detail.decoded_bytes
+        > WORKFLOW_PROGRESS_COMBINED_MAX_DECODED_BYTES
+    ):
+        raise WorkflowProgressStorageLimitError(
+            "prepared initial publication exceeds combined storage limits"
+        )
+    return topology, detail
 
 
 def _verify_prepared_node_detail(
@@ -3097,7 +3191,7 @@ def _stored_page_matches(
 
 def _stored_manifest_matches_prepared(
     manifest: WorkflowProgressTopologyManifest,
-    topology: PreparedWorkflowProgressTopology,
+    topology: _AnyPreparedTopology,
     *,
     using: str,
 ) -> bool:
@@ -3119,6 +3213,7 @@ def _stored_manifest_matches_prepared(
     return (
         verified.node_ids == topology.node_ids
         and verified.node_kinds == topology.node_kinds
+        and verified.map_node_ids == topology.map_node_ids
         and verified.edges == topology.edges
         and verified.encoded_bytes == topology.encoded_bytes
         and verified.decoded_bytes == topology.decoded_bytes
@@ -3128,7 +3223,7 @@ def _stored_manifest_matches_prepared(
 
 def _trusted_current_topology(
     manifest: WorkflowProgressTopologyManifest,
-    topology: PreparedWorkflowProgressTopology,
+    topology: _AnyPreparedTopology,
     *,
     run_storage_id: int,
 ) -> VerifiedWorkflowProgressTopology:
@@ -3346,14 +3441,13 @@ def _upsert_topology_pages_batched(
     return [resolved[page.digest] for page in pages]
 
 
-def stage_workflow_progress_topology(
-    topology: PreparedWorkflowProgressTopology,
+def _stage_verified_workflow_progress_topology(
+    topology: _AnyPreparedTopology,
     *,
     using: str = "default",
+    initial_only: bool = False,
 ) -> str | None:
     """Stage at most one verified bounded topology candidate for an exact run."""
-    _verify_prepared_topology(topology)
-    _register_prepared_topology_capability(topology)
     identity = topology.identity
     exact_execution = {
         "pk": identity.task_execution_pk,
@@ -3401,6 +3495,10 @@ def stage_workflow_progress_topology(
             ),
             None,
         )
+        if initial_only and (run_storage.detail_revision is not None or current is not None):
+            raise WorkflowProgressStorageConflictError(
+                "composite initial publication is only valid before initial publication"
+            )
         if current is not None and topology.topology_version <= current.topology_version:
             if topology.topology_version == current.topology_version and (
                 _stored_manifest_matches_prepared(current, topology, using=using)
@@ -3469,6 +3567,27 @@ def stage_workflow_progress_topology(
             transaction.set_rollback(True, using=using)
             return None
         return str(manifest.pk)
+
+
+def stage_workflow_progress_topology(
+    topology: PreparedWorkflowProgressTopology,
+    *,
+    using: str = "default",
+) -> str | None:
+    """Stage at most one verified bounded topology candidate for an exact run."""
+    _verify_prepared_topology(topology)
+    _register_prepared_topology_capability(topology)
+    return _stage_verified_workflow_progress_topology(topology, using=using)
+
+
+def stage_workflow_progress_initial_publication(
+    publication: PreparedWorkflowProgressInitialPublication,
+    *,
+    using: str = "default",
+) -> str | None:
+    """Stage the verified composite topology of an exact factory-issued initial publication."""
+    topology, _detail = _validate_prepared_initial_publication(publication)
+    return _stage_verified_workflow_progress_topology(topology, using=using, initial_only=True)
 
 
 def discard_workflow_progress_topology_candidate(
@@ -3946,6 +4065,7 @@ def persist_workflow_progress_publication(
     summary: Mapping[str, Any],
     *,
     manifest_id: str,
+    prepared_initial_publication: PreparedWorkflowProgressInitialPublication | None = None,
     prepared_topology: PreparedWorkflowProgressTopology | None = None,
     prepared_detail: PreparedWorkflowProgressDetail | None = None,
     detail_records: Iterable[PreparedWorkflowProgressNodeDetail] = (),
@@ -3957,24 +4077,50 @@ def persist_workflow_progress_publication(
     """Atomically publish topology, sparse latest-state detail, and summary pointer."""
     _validate_run_identity(identity)
     manifest_id = _manifest_uuid(manifest_id)
-    if prepared_topology is not None:
-        _validate_prepared_topology_reference(prepared_topology)
-        if prepared_topology.identity != identity:
-            raise WorkflowProgressStorageError(
-                "prepared topology identity does not match the publication run"
-            )
     detail_record_iterator = iter(detail_records)
-    if prepared_detail is not None:
-        _verify_prepared_detail(prepared_detail, identity=identity)
-        if next(detail_record_iterator, None) is not None:
+    removal_iterator = iter(remove_node_ids)
+    active_topology: _AnyPreparedTopology | None
+    active_detail: PreparedWorkflowProgressDetail | None
+    if prepared_initial_publication is not None:
+        if prepared_topology is not None or prepared_detail is not None:
             raise WorkflowProgressStorageError(
-                "prepared detail and sparse detail records are mutually exclusive"
+                "prepared initial publication cannot be combined with legacy topology or detail"
             )
-        prepared_record_values = list(prepared_detail.records)
-    else:
-        prepared_record_values = list(
-            islice(detail_record_iterator, WORKFLOW_PROGRESS_DETAIL_MAX_ITEMS + 1)
+        if (
+            next(detail_record_iterator, None) is not None
+            or next(removal_iterator, None) is not None
+        ):
+            raise WorkflowProgressStorageError(
+                "prepared initial publication cannot be combined with sparse detail updates"
+            )
+        active_topology, active_detail = _validate_prepared_initial_publication(
+            prepared_initial_publication,
+            expected_identity=identity,
+            summary=summary,
         )
+        prepared_record_values = list(active_detail.records)
+        removal_values: list[str] = []
+    else:
+        if prepared_topology is not None:
+            _validate_prepared_topology_reference(prepared_topology)
+            if prepared_topology.identity != identity:
+                raise WorkflowProgressStorageError(
+                    "prepared topology identity does not match the publication run"
+                )
+        active_topology = prepared_topology
+        active_detail = prepared_detail
+        if active_detail is not None:
+            _verify_prepared_detail(active_detail, identity=identity)
+            if next(detail_record_iterator, None) is not None:
+                raise WorkflowProgressStorageError(
+                    "prepared detail and sparse detail records are mutually exclusive"
+                )
+            prepared_record_values = list(active_detail.records)
+        else:
+            prepared_record_values = list(
+                islice(detail_record_iterator, WORKFLOW_PROGRESS_DETAIL_MAX_ITEMS + 1)
+            )
+        removal_values = list(islice(removal_iterator, WORKFLOW_PROGRESS_DETAIL_MAX_ITEMS + 1))
     if len(prepared_record_values) > WORKFLOW_PROGRESS_DETAIL_MAX_ITEMS:
         raise WorkflowProgressStorageLimitError(
             "detail publication exceeds the retained-node limit"
@@ -3986,7 +4132,6 @@ def persist_workflow_progress_publication(
         if record.node_key in records_by_key:
             raise WorkflowProgressStorageError("detail publication contains duplicate nodes")
         records_by_key[record.node_key] = record
-    removal_values = list(islice(iter(remove_node_ids), WORKFLOW_PROGRESS_DETAIL_MAX_ITEMS + 1))
     if len(removal_values) > WORKFLOW_PROGRESS_DETAIL_MAX_ITEMS:
         raise WorkflowProgressStorageLimitError(
             "detail publication removals exceed the retained-node limit"
@@ -4068,13 +4213,21 @@ def persist_workflow_progress_publication(
             ),
             None,
         )
+        if prepared_initial_publication is not None and (
+            run_storage.detail_revision is not None
+            or current_manifest is not None
+            or target_manifest.slot != WorkflowProgressTopologySlot.PENDING
+        ):
+            raise WorkflowProgressStorageConflictError(
+                "prepared aggregate detail is only valid for an initial publication"
+            )
         if (
             target_manifest.slot == WorkflowProgressTopologySlot.CURRENT
-            and prepared_topology is not None
+            and active_topology is not None
         ):
             target = _trusted_current_topology(
                 target_manifest,
-                prepared_topology,
+                active_topology,
                 run_storage_id=run_storage.pk,
             )
         else:
@@ -4083,14 +4236,21 @@ def persist_workflow_progress_publication(
                 expected_identity=identity,
                 using=using,
             )
-            if prepared_topology is not None and (
-                target.topology_version != prepared_topology.topology_version
-                or target.node_ids != prepared_topology.node_ids
-                or target.node_kinds != prepared_topology.node_kinds
-                or target.edges != prepared_topology.edges
-                or target.encoded_bytes != prepared_topology.encoded_bytes
-                or target.decoded_bytes != prepared_topology.decoded_bytes
-                or target.truncation_reasons != prepared_topology.truncation_reasons
+            if active_topology is not None and (
+                target_manifest.manifest_digest != active_topology.manifest_digest
+                or target_manifest.topology_version != active_topology.topology_version
+                or target_manifest.node_count != active_topology.retained_node_count
+                or target_manifest.edge_count != active_topology.retained_edge_count
+                or target_manifest.truncation_reasons
+                != _encode_truncation_reasons(active_topology.truncation_reasons)
+                or target.topology_version != active_topology.topology_version
+                or target.node_ids != active_topology.node_ids
+                or target.node_kinds != active_topology.node_kinds
+                or target.map_node_ids != active_topology.map_node_ids
+                or target.edges != active_topology.edges
+                or target.encoded_bytes != active_topology.encoded_bytes
+                or target.decoded_bytes != active_topology.decoded_bytes
+                or target.truncation_reasons != active_topology.truncation_reasons
             ):
                 raise WorkflowProgressStorageIntegrityError(
                     "staged topology conflicts with prepared immutable evidence"
@@ -4188,12 +4348,12 @@ def persist_workflow_progress_publication(
                 stored=True,
             )
         )
-        if prepared_detail is not None:
+        if active_detail is not None:
             if run_storage.detail_revision is not None:
                 raise WorkflowProgressStorageConflictError(
                     "prepared aggregate detail is only valid for an initial publication"
                 )
-            evidence_reasons = set(prepared_detail.truncation_reasons)
+            evidence_reasons = set(active_detail.truncation_reasons)
             if not set(target.truncation_reasons).issubset(evidence_reasons):
                 raise WorkflowProgressStorageError(
                     "prepared detail omits topology truncation evidence"
@@ -4490,13 +4650,13 @@ def persist_workflow_progress_publication(
             detail_truncated_count=detail_truncated,
             storage_reasons=storage_reasons,
             observed_node_count=(
-                prepared_topology.observed_node_count if prepared_topology is not None else None
+                active_topology.observed_node_count if active_topology is not None else None
             ),
             observed_edge_count=(
-                prepared_topology.observed_edge_count if prepared_topology is not None else None
+                active_topology.observed_edge_count if active_topology is not None else None
             ),
             observed_detail_count=(
-                prepared_detail.observed_count if prepared_detail is not None else None
+                active_detail.observed_count if active_detail is not None else None
             ),
         )
         diagnostics = None
@@ -4558,6 +4718,7 @@ def persist_workflow_progress_publication(
         run_storage.cleanup_error = None
         run_storage.reporting_diagnostics_json = diagnostics
         run_storage.save(
+            using=using,
             update_fields=[
                 "detail_revision",
                 "detail_node_count",
@@ -4572,7 +4733,7 @@ def persist_workflow_progress_publication(
                 "updated_at",
                 "cleanup_error",
                 "reporting_diagnostics_json",
-            ]
+            ],
         )
 
         if target_manifest.slot == WorkflowProgressTopologySlot.PENDING:
@@ -4581,13 +4742,17 @@ def persist_workflow_progress_publication(
             target_manifest.slot = WorkflowProgressTopologySlot.CURRENT
             target_manifest.published_at = now
             target_manifest.cleanup_error = None
-            target_manifest.save(update_fields=["slot", "published_at", "cleanup_error"])
+            target_manifest.save(
+                using=using,
+                update_fields=["slot", "published_at", "cleanup_error"],
+            )
         from django_ray.workflow.progress.runs import _assign_workflow_progress_summary_locked
 
         if not _assign_workflow_progress_summary_locked(
             execution,
             identity,
             serialized_summary,
+            using=using,
         ):
             raise WorkflowProgressStorageConflictError(
                 "workflow run lost ownership during atomic publication"
@@ -5080,6 +5245,7 @@ __all__ = [
     "persist_workflow_progress_publication",
     "prepare_workflow_progress_detail",
     "prepare_workflow_progress_node_detail",
+    "stage_workflow_progress_initial_publication",
     "stage_workflow_progress_topology",
     "stamp_workflow_progress_detail_expiry_locked",
     "verify_workflow_progress_node_detail_record",

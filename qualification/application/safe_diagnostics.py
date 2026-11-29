@@ -128,6 +128,7 @@ STAGES = {
     "protected_runtime_surfaces",
     "ordinary_result_presentation",
     "collector-pressure",
+    "composite-publication",
     "recovery",
     "plan-overflow",
     "admin-display-limit",
@@ -169,6 +170,7 @@ RECEIPT_FIELDS = {
         "publisher",
         "observations",
         "collector_pressure",
+        "composite_publication",
     },
     "first_workflow_pair": {
         "complete_workflow_gate",

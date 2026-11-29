@@ -25,6 +25,7 @@ from qualification.application.workflow_browser import (
     BrowserSession,
     observe_rendered_workflow,
 )
+from qualification.application.workflow_composite import verify_deployed_composite_publication
 from qualification.application.workflow_display_limit import read_admin_display_limit
 from qualification.application.workflow_fixtures import (
     FIRST_WORKFLOW_TRIAL_NAMES,
@@ -382,12 +383,15 @@ def main(argv: list[str] | None = None) -> int:
                 )
         receipt["failed_stage"] = "collector-pressure"
         pressure = verify_deployed_pressure()
+        receipt["failed_stage"] = "composite-publication"
+        composite = verify_deployed_composite_publication()
         receipt.update(
             status="passed",
             failed_stage=None,
             publisher="default_terminal",
             observations=observations,
             collector_pressure=pressure,
+            composite_publication=composite,
         )
         encoded = json.dumps(receipt, sort_keys=True).encode()
         if len(encoded) > WORKFLOW_RECEIPT_MAX_BYTES:
@@ -406,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         receipt.update(status="failed")
         receipt.pop("observations", None)
         receipt.pop("collector_pressure", None)
+        receipt.pop("composite_publication", None)
         traceback = error.__traceback__
         while traceback is not None:
             module = traceback.tb_frame.f_globals.get("__name__", "")

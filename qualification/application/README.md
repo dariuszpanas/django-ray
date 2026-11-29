@@ -76,8 +76,16 @@ canonical byte accounting, admitted lifecycle events, unchanged failure details,
 retained map counts and successful terminal detail preparation. A missing or
 failed probe prevents the workflow layer from passing. This is collector and
 preparation evidence from synthetic identities, not a persisted Django task,
-default graph activation or aggregate mailbox admission. The separate workflow
-cases retain their real task, API/Admin, history and diagnostic assertions.
+default graph activation or aggregate mailbox admission. In the same workflow
+layer, `workflow_composite.py` also exercises the public composite initial-publication
+storage route (`prepare_workflow_progress_initial_publication()`,
+`stage_workflow_progress_initial_publication()`, and
+`persist_workflow_progress_publication(..., prepared_initial_publication=...)`)
+against the disposable PostgreSQL database—verifying rejection-without-write
+controls, manifest-digest binding, bounded readers and audit, sparse follow-up,
+stale-run fencing, and owned cleanup—recorded in the bounded `composite_publication`
+receipt. The separate workflow cases retain their real task, API/Admin, history
+and diagnostic assertions.
 
 ## Reporting-policy cost evidence
 
