@@ -125,9 +125,63 @@ def _verify_cold_nodes(shard_dir: Path) -> None:
         raise ValueError("Shard cold Ray generation is not bound to its original receipt")
 
 
-def converge(*, build_dir: Path, shards_dir: Path, output_dir: Path) -> dict:
+def _resolve_shard_dirs(
+    shards_dir: Path, *, run_id: int | None = None, max_attempt: int | None = None
+) -> dict[str, Path]:
+    if any(item.is_symlink() for item in (shards_dir, *shards_dir.parents)):
+        raise ValueError("Symlink not permitted for shards directory")
+    if not shards_dir.is_dir():
+        raise ValueError("Missing shard evidence root directory")
+    if (run_id is None) != (max_attempt is None):
+        raise ValueError("Both --run-id and --max-attempt must be provided together")
+    if run_id is None:
+        resolved: dict[str, Path] = {}
+        for shard in EXECUTION_SHARDS:
+            shard_dir = shards_dir / shard
+            if shard_dir.is_symlink() or not shard_dir.is_dir():
+                raise ValueError(f"Missing shard evidence directory: {shard}")
+            resolved[shard] = shard_dir
+        return resolved
+    assert max_attempt is not None
+    for value in (run_id, max_attempt):
+        if type(value) is not int or not 1 <= value <= 2**63 - 1:
+            raise ValueError("Invalid run or attempt identifier")
+    pattern = re.compile(
+        rf"^application-shard-({'|'.join(EXECUTION_SHARDS)})-{run_id}-([1-9][0-9]{{0,18}})$"
+    )
+    latest: dict[str, tuple[int, Path]] = {}
+    for entry in sorted(shards_dir.iterdir(), key=lambda item: item.name):
+        if entry.is_symlink() or not entry.is_dir():
+            raise ValueError(f"Unexpected shard artifact entry: {entry.name}")
+        match = pattern.fullmatch(entry.name)
+        if match is None:
+            raise ValueError(f"Unexpected shard artifact directory: {entry.name}")
+        shard_name = match.group(1)
+        attempt = int(match.group(2))
+        if attempt > max_attempt:
+            raise ValueError(f"Shard artifact attempt exceeds current attempt: {entry.name}")
+        previous = latest.get(shard_name)
+        if previous is None or attempt > previous[0]:
+            latest[shard_name] = (attempt, entry)
+    resolved = {}
+    for shard in EXECUTION_SHARDS:
+        if shard not in latest:
+            raise ValueError(f"Missing shard evidence directory: {shard}")
+        resolved[shard] = latest[shard][1]
+    return resolved
+
+
+def converge(
+    *,
+    build_dir: Path,
+    shards_dir: Path,
+    output_dir: Path,
+    run_id: int | None = None,
+    max_attempt: int | None = None,
+) -> dict:
     """Validate all three parallel shards and write the unified 20-file evidence bundle."""
     _head_sha, expected_tree, expected_image, expected_profile = _read_build_identity(build_dir)
+    shard_dirs = _resolve_shard_dirs(shards_dir, run_id=run_id, max_attempt=max_attempt)
     output_dir.mkdir(parents=True, exist_ok=False)
 
     assembled_receipts: dict[str, bytes] = {}
@@ -138,9 +192,7 @@ def converge(*, build_dir: Path, shards_dir: Path, output_dir: Path) -> dict:
     baseline_landing: tuple[str, int, str] | None = None
 
     for shard in EXECUTION_SHARDS:
-        shard_dir = shards_dir / shard
-        if not shard_dir.is_dir():
-            raise ValueError(f"Missing shard evidence directory: {shard}")
+        shard_dir = shard_dirs[shard]
         summary = json.loads(_read_regular_bytes(shard_dir / "summary.json", limit=65536))
         if (
             not isinstance(summary, dict)
@@ -211,7 +263,7 @@ def converge(*, build_dir: Path, shards_dir: Path, output_dir: Path) -> dict:
         }
 
     # Copy and validate protected-log receipts from the core shard.
-    core_dir = shards_dir / "core"
+    core_dir = shard_dirs["core"]
     for generation in ("before", "after"):
         raw = _read_regular_bytes(core_dir / f"{generation}-protected-logs.json", limit=2048)
         validate_log_receipt(json.loads(raw), generation)
@@ -252,12 +304,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--shards-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--run-id", type=int, default=None)
+    parser.add_argument("--max-attempt", type=int, default=None)
     args = parser.parse_args(argv)
     try:
         converge(
             build_dir=args.build_dir.resolve(),
             shards_dir=args.shards_dir.resolve(),
             output_dir=args.output.resolve(),
+            run_id=args.run_id,
+            max_attempt=args.max_attempt,
         )
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"Application shard convergence failed: {error}", flush=True)
