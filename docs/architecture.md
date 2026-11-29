@@ -625,7 +625,7 @@ contain arbitrary application output.
 ### Rolling upgrades
 
 Apply the linear `django_ray` migration sequence through
-`0029_lease_engine_and_hot_indexes` before starting upgraded workers:
+`0030_ray_target_pool_and_attempt_provenance` before starting upgraded workers:
 
 ```bash
 python manage.py migrate django_ray
@@ -664,6 +664,13 @@ adds partial composite hot-path and purge indexes on `RayTaskExecution` (`QUEUED
 `RUNNING`/`CANCELLING`, `queue_deadline_at`, terminal `finished_at`, and
 `result_reference`) and `TaskAttempt` (`state` and `result_reference`) so worker claim,
 reconciliation, monitoring, and retention-purge queries avoid sequential table scans.
+
+Migration `0030` (`0030_ray_target_pool_and_attempt_provenance`) adds nullable
+target-pool and attempt-provenance columns (`ray_target_pool` and `ray_target_key`
+plus partial index `ray_task_target_key_idx` on `RayTaskExecution`, and
+`execution_generation`, `ray_target_key`, `ray_job_id`, and `ray_address` on
+`TaskAttempt`) using purely additive `ADD COLUMN` and index DDL without table
+rebuilds or trigger changes.
 
 Migrations `0007` and `0008` add priority with a neutral default and enforce its
 `-100` through `100` range. Migration `0008` is intentionally non-atomic:
