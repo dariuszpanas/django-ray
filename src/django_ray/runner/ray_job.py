@@ -15,6 +15,10 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ImproperlyConfigured
 
 from django_ray.conf.settings import get_settings
+from django_ray.conf.targets import (
+    iter_target_trusted_addresses,
+    resolve_target_http_policy,
+)
 from django_ray.execution_codec import (
     ExecutionIdentity,
     ExecutionRequest,
@@ -59,7 +63,10 @@ _CONTROL_REQUEST_TIMEOUT_SECONDS = 5.0
 _SUBMISSION_REQUEST_TIMEOUT_SECONDS = 30.0
 _REQUEST_TIMEOUT_ATTRIBUTE = "_django_ray_request_timeout_seconds"
 _REQUEST_TIMEOUT_LOCAL = threading.local()
-_JOB_CLIENT_POOL: dict[tuple[str, tuple[tuple[str, str], ...]], Any] = {}
+_JOB_CLIENT_POOL: dict[
+    tuple[str, tuple[tuple[str, str], ...], tuple[str, bool | str]],
+    Any,
+] = {}
 _JOB_CLIENT_POOL_LOCK = threading.RLock()
 _JOB_CLIENT_POOL_MAX_SIZE = 32
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -306,6 +313,8 @@ def get_trusted_ray_addresses(*, extra_allowed: Iterable[str] = ()) -> frozenset
     config = get_settings()
     _add_candidate(config.get("RAY_ADDRESS"))
     _add_candidate(config.get("RAY_STATE_API_ADDRESS"))
+    for entry in iter_target_trusted_addresses(config):
+        _add_candidate(entry)
     for entry in _iter_allowlist_entries(
         config.get("ALLOWED_RAY_ADDRESSES"),
         setting_name="ALLOWED_RAY_ADDRESSES",
@@ -445,6 +454,9 @@ def _client_auth_header_fingerprint(dashboard_sdk: Any) -> tuple[tuple[str, str]
 def _address_pinned_job_client(
     ray_address: str,
     *,
+    target_key: str | None = None,
+    headers: Mapping[str, str] | None = None,
+    tls_verify: bool | str | None = None,
     enforce_allowlist: bool = True,
     extra_allowed: Iterable[str] = (),
     use_cache: bool = True,
@@ -455,7 +467,9 @@ def _address_pinned_job_client(
     ``RAY_API_SERVER_ADDRESS`` and ``RAY_ADDRESS`` precedence over its address
     argument. That conflicts with django-ray's durable backend routing contract,
     so initialize the inherited HTTP submission client with an independently
-    resolved endpoint instead.
+    resolved endpoint instead. When a named target policy or explicit per-target
+    headers/TLS verification applies, ambient Ray auth headers are suppressed so
+    credentials cannot bleed across clusters.
     """
     import ray
     from ray.dashboard.modules import dashboard_sdk
@@ -491,6 +505,33 @@ def _address_pinned_job_client(
             )
 
     api_server_url = _validate_resolved_api_server_url(_resolve_submission_address(ray_address))
+    config = get_settings()
+    http_policy = resolve_target_http_policy(config, target_key=target_key, address=ray_address)
+    if http_policy is None and target_key is None and api_server_url != ray_address:
+        http_policy = resolve_target_http_policy(config, address=api_server_url)
+
+    use_isolated_policy = http_policy is not None or headers is not None or tls_verify is not None
+    isolated_headers: dict[str, str] = {}
+    effective_verify: bool | str = True
+    if use_isolated_policy:
+        if headers is not None:
+            isolated_headers = {str(k): str(v) for k, v in headers.items()}
+        elif http_policy is not None:
+            isolated_headers = http_policy.headers_dict()
+        if tls_verify is not None:
+            effective_verify = tls_verify
+        elif http_policy is not None:
+            effective_verify = http_policy.tls_verify
+        header_fp = tuple(sorted((k.lower(), v) for k, v in isolated_headers.items()))
+        verify_fp: tuple[str, bool | str] = (
+            ("bool", effective_verify)
+            if isinstance(effective_verify, bool)
+            else ("path", effective_verify)
+        )
+    else:
+        header_fp = _client_auth_header_fingerprint(dashboard_sdk)
+        verify_fp = ("bool", True)
+
     can_pool = (
         use_cache
         and _resolve_submission_address is _ORIGINAL_RESOLVE_SUBMISSION_ADDRESS
@@ -499,7 +540,7 @@ def _address_pinned_job_client(
             "ray."
         )
     )
-    pool_key = (api_server_url, _client_auth_header_fingerprint(dashboard_sdk))
+    pool_key = (api_server_url, header_fp, verify_fp)
     if can_pool:
         with _JOB_CLIENT_POOL_LOCK:
             cached = _JOB_CLIENT_POOL.get(pool_key)
@@ -508,7 +549,18 @@ def _address_pinned_job_client(
 
     client = _BoundedJobSubmissionClient.__new__(_BoundedJobSubmissionClient)
     client._client_ray_version = ray.__version__
-    SubmissionClient.__init__(client, address=api_server_url)
+    if use_isolated_policy:
+        SubmissionClient.__init__(
+            client,
+            address=api_server_url,
+            headers=dict(isolated_headers),
+            verify=effective_verify,
+        )
+        # Prevent Ray's process-global AuthenticationTokenLoader from injecting
+        # ambient credentials into an explicitly isolated named target client.
+        client._headers = dict(isolated_headers)
+    else:
+        SubmissionClient.__init__(client, address=api_server_url)
     with _bounded_control_requests(client):
         client._check_connection_and_version(
             min_version="2.0",
@@ -615,7 +667,12 @@ class RayJobRunner(BaseRunner):
         self.ray_address = ray_address
         self._extra_allowed_addresses: tuple[str, ...] = (ray_address,)
 
-    def _get_client(self, ray_address: str | None = None) -> Any:
+    def _get_client(
+        self,
+        ray_address: str | None = None,
+        *,
+        target_key: str | None = None,
+    ) -> Any:
         """Get a Ray JobSubmissionClient for the requested cluster.
 
         ``RayTaskExecution.ray_target_address`` snapshots an explicit backend
@@ -626,6 +683,7 @@ class RayJobRunner(BaseRunner):
         selected = ray_address or self.ray_address
         return _address_pinned_job_client(
             selected,
+            target_key=target_key,
             enforce_allowlist=True,
             extra_allowed=self._extra_allowed_addresses,
         )

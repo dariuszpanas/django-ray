@@ -9,6 +9,10 @@ from typing import Any
 WORKFLOW_PROGRESS_RUNTIME_REPORTING_POLICIES = frozenset({"full", "terminal_only", "disabled"})
 TASK_ATTEMPT_ADMIN_MODES = frozenset({"inline", "standalone", "both"})
 QUEUE_TIMEOUT_SECONDS_MAX = 2_147_483_647
+TARGET_STATES = frozenset({"active", "draining"})
+TARGET_WEIGHT_MAX = 10_000
+TARGET_PRIORITY_MIN = -100
+TARGET_PRIORITY_MAX = 100
 
 DEFAULTS: dict[str, Any] = {
     # Ray connection
@@ -16,6 +20,7 @@ DEFAULTS: dict[str, Any] = {
     # mode. Set an explicit Ray Jobs HTTP(S) URL (e.g., "http://ray-head:8265")
     # or Ray Client URL for remote clusters.
     "RAY_ADDRESS": "auto",
+    "TARGETS": {},
     "RAY_RUNTIME_ENV": {},
     "RAY_STATE_API_ADDRESS": None,
     "RAY_STATE_API_TIMEOUT_SECONDS": 5,
