@@ -1002,7 +1002,9 @@ def authoritative_task_owner(
         if require_completion_data_match:
             task_filters["completion_data"] = snapshot.completion_data
 
-        current = task_cls.objects.select_for_update().filter(**task_filters).first()
+        current = command._defer_maintenance_scan_fields(
+            task_cls.objects.select_for_update().filter(**task_filters)
+        ).first()
         if current is None:
             yield None
             return

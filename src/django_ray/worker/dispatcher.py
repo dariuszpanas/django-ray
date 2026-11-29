@@ -1233,7 +1233,9 @@ def store_and_succeed_task(
             ),
             transaction.atomic(),
         ):
-            current = task_cls.objects.select_for_update().filter(**filters).first()
+            current = command._defer_maintenance_scan_fields(
+                task_cls.objects.select_for_update().filter(**filters)
+            ).first()
             if current is None:
                 return False
             persisted, diagnostics = _prepare_and_succeed(current)
