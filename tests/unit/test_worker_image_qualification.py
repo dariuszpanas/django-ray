@@ -730,7 +730,7 @@ def test_host_installs_yaml_for_manifest_rendering_within_existing_tool_budget()
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/application-qualification.yml").read_text(encoding="utf-8")
     )
-    steps = workflow["jobs"]["application-core"]["steps"]
+    steps = workflow["jobs"]["shard"]["steps"]
     tools = next(item for item in steps if item.get("name") == "Install pinned public test tools")
     execution = next(
         item for item in steps if item.get("name") == "Run the native application core test"
@@ -744,12 +744,12 @@ def test_hosted_step_accounts_for_catalogue_and_worker_phases_with_outer_allowan
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/application-qualification.yml").read_text()
     )
-    job = workflow["jobs"]["application-core"]
+    job = workflow["jobs"]["shard"]
     step = next(
         item for item in job["steps"] if item.get("name") == "Run the native application core test"
     )
-    assert job["timeout-minutes"] == 132
-    assert step["timeout-minutes"] * 60 - 2820 - probe.PHASE_SECONDS == 300
+    assert job["timeout-minutes"] == 55
+    assert step["timeout-minutes"] * 60 - 1620 - probe.PHASE_SECONDS == 300
     assert probe.PHASE_SECONDS == 180
     assert probe.CLEANUP_SECONDS == 45
     assert probe.PHASE_SECONDS - probe.CLEANUP_SECONDS == 135

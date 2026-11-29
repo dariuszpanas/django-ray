@@ -125,3 +125,4 @@ must retain all original receipt archives.
 | --- | --- | --- |
 | 2026-11-16 | Proposed provenance-first Application slice; reuse remains disabled | Candidate source and focused tests in this PR |
 | 2026-11-16 | Added candidate binding-only reader without accepting semantic validation or reuse | Isolated diagnostic, bounded mocked/host-Git controls and outside-Git original-run binding reports |
+| 2026-11-28 | Bumped execution witness to `schema_version: 2` for 3-shard parallel Application Qualification (`core`, `workflows`, `rq2-workers`) converged by `qualification/application/converge.py`, preserving historical v1 profiles untouched in `qualification/witness_binding/profiles.json` | Focused unit tests for shard execution, cross-shard convergence, and v2 witness production (#840) |

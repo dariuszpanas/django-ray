@@ -148,7 +148,7 @@ def test_reporting_job_is_serial_bounded_and_follows_cold_acceptance():
     assert container["command"] == [
         "/bin/sh",
         "-ec",
-        "python -m qualification.application.run_reporting_benchmark "
+        'python -m qualification.application.run_reporting_benchmark --shard "$APPLICATION_SHARD" '
         "--output /receipts/reporting-benchmark-raw.json",
     ]
     assert step["try"][1]["assert"]["resource"]["status"] == {"succeeded": 1}

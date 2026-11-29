@@ -882,6 +882,8 @@ spec:
                   - qualification.application.run_generation
                   - --generation
                   - before
+                  - --shard
+                  - ($values.shard)
                   - --base-url
                   - http://django-web:8000
                   - --token-file
@@ -947,6 +949,8 @@ spec:
           value: ($values.applicationImage)
         - name: OBSERVATION_OUTPUT
           value: ($values.protectedLogOutput)
+        - name: OBSERVATION_SHARD
+          value: ($values.shard)
         args:
         - -m
         - qualification.application.protected_logs
@@ -955,6 +959,7 @@ spec:
         - --namespace=$OBSERVATION_NAMESPACE
         - --image=$OBSERVATION_IMAGE
         - --generation=before
+        - --shard=$OBSERVATION_SHARD
         - --output=$OBSERVATION_OUTPUT/before-protected-logs.json
   - name: replace-ray-with-cold-generation
     try:
@@ -1304,6 +1309,8 @@ spec:
                   - qualification.application.run_generation
                   - --generation
                   - after
+                  - --shard
+                  - ($values.shard)
                   - --base-url
                   - http://django-web:8000
                   - --token-file
@@ -1370,6 +1377,8 @@ spec:
           value: ($values.applicationImage)
         - name: OBSERVATION_OUTPUT
           value: ($values.protectedLogOutput)
+        - name: OBSERVATION_SHARD
+          value: ($values.shard)
         args:
         - -m
         - qualification.application.protected_logs
@@ -1378,6 +1387,7 @@ spec:
         - --namespace=$OBSERVATION_NAMESPACE
         - --image=$OBSERVATION_IMAGE
         - --generation=after
+        - --shard=$OBSERVATION_SHARD
         - --output=$OBSERVATION_OUTPUT/after-protected-logs.json
   - name: measure-reporting-policies
     try:
@@ -1443,10 +1453,12 @@ spec:
                         key: DJANGO_SECRET_KEY_PART_TWO
                   - name: DJANGO_SECRET_KEY
                     value: $(DJANGO_SECRET_KEY_PART_ONE)$(DJANGO_SECRET_KEY_PART_TWO)
+                  - name: APPLICATION_SHARD
+                    value: ($values.shard)
                   command:
                   - /bin/sh
                   - -ec
-                  - python -m qualification.application.run_reporting_benchmark --output /receipts/reporting-benchmark-raw.json
+                  - python -m qualification.application.run_reporting_benchmark --shard "$APPLICATION_SHARD" --output /receipts/reporting-benchmark-raw.json
                   volumeMounts:
                   - name: runtime
                     mountPath: /runtime

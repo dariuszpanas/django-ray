@@ -10,7 +10,17 @@ from datetime import UTC, datetime
 from qualification.application.http_context import HttpObserver, HttpSubstage
 from qualification.application.run_api import HttpFailureCode, HttpTransportFailure
 
-PHASES = {"first", "existing", "rq2", "showcase", "protocol", "cleanup", "generation"}
+PHASES = {
+    "first",
+    "existing",
+    "nodes",
+    "workflows",
+    "rq2",
+    "showcase",
+    "protocol",
+    "cleanup",
+    "generation",
+}
 COMMANDS = {"first", "nodes", "core", "workflows", "rq2", "showcase", "protocol"}
 REASONS = {
     "timeout",

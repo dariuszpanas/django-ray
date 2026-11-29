@@ -9,20 +9,23 @@ from pathlib import Path
 import pytest
 import yaml
 
-from qualification.application.budgets import APPLICATION_SECONDS
+from qualification.application.budgets import APPLICATION_SECONDS, SHARD_STEP_SECONDS
 from qualification.application.resource_profiles import chainsaw_values, select_profile
 from qualification.application.run_chainsaw import CREDENTIAL_KEYS
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def definition(profile="standard"):
+def definition(profile="standard", shard="all"):
     document = yaml.safe_load(
         (ROOT / "qualification/application/core.yaml").read_text(encoding="utf-8")
     )
-    values = chainsaw_values(
-        select_profile(profile, "diagnostic" if profile == "constrained-ray" else "acceptance")
-    )
+    values = {
+        **chainsaw_values(
+            select_profile(profile, "diagnostic" if profile == "constrained-ray" else "acceptance")
+        ),
+        "shard": shard,
+    }
 
     def resolve(value):
         if isinstance(value, dict):
@@ -111,6 +114,7 @@ def test_profile_waits_for_assertions_around_identical_cold_replacement():
             "--namespace=$OBSERVATION_NAMESPACE",
             "--image=$OBSERVATION_IMAGE",
             f"--generation={generation}",
+            "--shard=$OBSERVATION_SHARD",
             f"--output=$OBSERVATION_OUTPUT/{generation}-protected-logs.json",
         ]
         assert {item["name"]: item["value"] for item in observed["env"]} == {
@@ -119,6 +123,7 @@ def test_profile_waits_for_assertions_around_identical_cold_replacement():
             "OBSERVATION_KUBECONFIG": "($values.protectedLogKubeconfigPaths)",
             "OBSERVATION_IMAGE": "($values.applicationImage)",
             "OBSERVATION_OUTPUT": "($values.protectedLogOutput)",
+            "OBSERVATION_SHARD": "all",
         }
     assert sequence[-1]["assert"]["resource"]["metadata"]["name"] == "reporting-benchmark"
     assert sequence[-1]["assert"]["resource"]["status"] == {"succeeded": 1}
@@ -141,6 +146,8 @@ def test_profile_preserves_finite_serial_execution_and_assertion_commands():
             "qualification.application.run_generation",
             "--generation",
             generation,
+            "--shard",
+            "all",
             "--base-url",
             "http://django-web:8000",
             "--token-file",
@@ -261,28 +268,35 @@ def test_hosted_profile_rejection_precedes_build_and_reaches_the_runner():
     inputs = workflow["on"]["workflow_dispatch"]["inputs"]
     assert inputs["resource_profile"]["default"] == "standard"
     assert inputs["resource_profile"]["options"] == ["standard", "constrained-ray"]
-    job = workflow["jobs"]["application-core"]
-    assert job["timeout-minutes"] == "132"
+    assert set(workflow["jobs"]) == {"ci-checkpoint", "build", "shard", "converge"}
+    build_job = workflow["jobs"]["build"]
+    shard_job = workflow["jobs"]["shard"]
+    assert shard_job["timeout-minutes"] == "55"
+    assert shard_job["strategy"]["matrix"]["shard"] == ["core", "workflows", "rq2-workers"]
     native_step = next(
-        step for step in job["steps"] if step.get("name") == "Run the native application core test"
+        step
+        for step in shard_job["steps"]
+        if step.get("name") == "Run the native application core test"
     )
     assert APPLICATION_SECONDS == 2820
-    assert int(native_step["timeout-minutes"]) * 60 == APPLICATION_SECONDS + 180 + 300
-    assert "github.event_name == 'workflow_dispatch'" in job["env"]["RESOURCE_PROFILE"]
-    assert job["env"]["RESOURCE_PROFILE"].endswith("|| 'standard' }}")
-    scripts = [step.get("run", "") for step in job["steps"]]
-    validation = next(i for i, script in enumerate(scripts) if "select_profile(" in script)
-    build = next(i for i, script in enumerate(scripts) if "docker run" in script)
+    assert int(native_step["timeout-minutes"]) * 60 == SHARD_STEP_SECONDS
+    assert "github.event_name == 'workflow_dispatch'" in build_job["env"]["RESOURCE_PROFILE"]
+    assert build_job["env"]["RESOURCE_PROFILE"].endswith("|| 'standard' }}")
+    build_scripts = [step.get("run", "") for step in build_job["steps"]]
+    validation = next(i for i, script in enumerate(build_scripts) if "select_profile(" in script)
+    build = next(i for i, script in enumerate(build_scripts) if "docker run" in script)
     assert validation < build
     assert (
         "select_profile(os.environ['RESOURCE_PROFILE'], os.environ['VALIDATION_INTENT'])"
-        in scripts[validation]
+        in build_scripts[validation]
     )
+    shard_scripts = [step.get("run", "") for step in shard_job["steps"]]
     command = next(
-        script for script in scripts if "qualification.application.run_chainsaw" in script
+        script for script in shard_scripts if "qualification.application.run_chainsaw" in script
     )
     assert '--validation-intent "$VALIDATION_INTENT"' in command
     assert '--resource-profile "$RESOURCE_PROFILE"' in command
+    assert '--shard "$APPLICATION_SHARD"' in command
 
 
 def test_profile_credentials_precede_the_composed_secret():

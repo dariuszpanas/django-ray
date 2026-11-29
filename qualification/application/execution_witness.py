@@ -21,11 +21,13 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "django-ray.application-execution-witness"
+SCHEMA_VERSION = 2
+EXECUTION_SHARDS = ("core", "workflows", "rq2-workers")
 MAX_EVENT_BYTES = 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024
 MAX_TOTAL_FILE_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_BYTES = 32 * 1024
-STEPS = ("checkout", "profile", "ci", "tools", "build", "cluster", "native", "cleanup", "receipts")
+STEPS = ("checkout", "profile", "ci", "build", "shards", "converge", "receipts")
 OUTCOMES = frozenset({"success", "failure", "cancelled", "skipped", "unavailable"})
 FAILURES = frozenset(
     {
@@ -253,7 +255,22 @@ def images(files: dict[str, bytes]) -> dict:
     return {"base": references[0], "application": references[1]}
 
 
-def summary(files: dict[str, bytes], exported: dict, selected: dict, tested: dict) -> dict:
+def _bounded_runner_fields(value: Any) -> dict[str, str | None]:
+    require(type(value) is dict and set(value) <= {"ImageOS", "ImageVersion"})
+    observed: dict[str, str | None] = {}
+    for key in ("ImageOS", "ImageVersion"):
+        item = value.get(key)
+        require(
+            item is None
+            or (type(item) is str and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", item) is not None)
+        )
+        observed[key] = item
+    return observed
+
+
+def summary(
+    files: dict[str, bytes], exported: dict, selected: dict, tested: dict
+) -> tuple[dict, dict]:
     value = decode(files["application-evidence/summary.json"])
     require(type(value) is dict)
     require(value["status"] == "passed" and value["namespace_removed"] is True)
@@ -262,13 +279,33 @@ def summary(files: dict[str, bytes], exported: dict, selected: dict, tested: dic
     qualified = value["qualification_profile"]
     require(type(qualified) is dict)
     require(all(qualified[key] == item for key, item in selected.items()))
-    return {
-        "status": "passed",
-        "namespace_removed": True,
-        "cold_ray": "required",
-        "source_tree_matched": True,
-        "qualification_profile_sha256": hashlib.sha256(encode(qualified)).hexdigest(),
-    }
+    raw_shards = value.get("shards")
+    require(type(raw_shards) is dict and set(raw_shards) == set(EXECUTION_SHARDS))
+    shards: dict[str, dict] = {}
+    for name in EXECUTION_SHARDS:
+        entry = raw_shards[name]
+        require(type(entry) is dict)
+        require(
+            entry.get("status") == "passed"
+            and entry.get("namespace_removed") is True
+            and entry.get("cold_ray_verified") is True
+        )
+        shards[name] = {
+            "status": "passed",
+            "namespace_removed": True,
+            "cold_ray_verified": True,
+            "runner": _bounded_runner_fields(entry.get("runner", {})),
+        }
+    return (
+        {
+            "status": "passed",
+            "namespace_removed": True,
+            "cold_ray": "required",
+            "source_tree_matched": True,
+            "qualification_profile_sha256": hashlib.sha256(encode(qualified)).hexdigest(),
+        },
+        shards,
+    )
 
 
 def encode(value: object) -> bytes:
@@ -317,7 +354,11 @@ def produce(env: Mapping[str, Any], *, event_path: Path, temporary: Path) -> dic
             files[name] = raw
     exported = observe("source_unavailable", lambda: source(files, github, selected))
     tested = observe("images_unavailable", lambda: images(files))
-    observed = observe("summary_unavailable", lambda: summary(files, exported, selected, tested))
+    summary_result = observe(
+        "summary_unavailable", lambda: summary(files, exported, selected, tested)
+    )
+    observed = summary_result[0] if summary_result is not None else None
+    observed_shards = summary_result[1] if summary_result is not None else None
 
     def artifact():
         require(github is not None and outcomes["receipts"] == "success")
@@ -330,7 +371,7 @@ def produce(env: Mapping[str, Any], *, event_path: Path, temporary: Path) -> dic
     uploaded = observe("artifact_unavailable", artifact)
     result = {
         "schema": SCHEMA,
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "mode": "direct_execution",
         "status": "incomplete" if failed else "passed",
         "failures": sorted(set(failed)),
@@ -341,6 +382,7 @@ def produce(env: Mapping[str, Any], *, event_path: Path, temporary: Path) -> dic
         "source": exported,
         "tested_images": tested,
         "observation": observed,
+        "shards": observed_shards,
         "receipt_artifact": uploaded,
         "receipt_files": [
             {"path": name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}

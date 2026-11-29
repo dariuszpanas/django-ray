@@ -83,6 +83,15 @@ def sample(tmp_path):
         "complete_application_gate": False,
         "qualification_profile": select_profile("standard", "acceptance"),
         "namespace": SECRET,
+        "shards": {
+            shard: {
+                "status": "passed",
+                "namespace_removed": True,
+                "cold_ray_verified": True,
+                "runner": {"ImageOS": "ubuntu26", "ImageVersion": "20261101.186.1"},
+            }
+            for shard in witness.EXECUTION_SHARDS
+        },
     }
     summary_path = tmp_path / "application-evidence/summary.json"
     summary_path.write_text(json.dumps(summary), encoding="utf-8")
@@ -110,13 +119,15 @@ def test_direct_record_has_fixed_schema_and_no_raw_secrets(sample):
         "source",
         "tested_images",
         "observation",
+        "shards",
         "receipt_artifact",
         "receipt_files",
         "self_authenticating",
         "reuse_enabled",
         "complete_application_gate",
     }
-    assert result["schema"] == witness.SCHEMA and result["schema_version"] == 1
+    assert result["schema"] == witness.SCHEMA and result["schema_version"] == 2
+    assert set(result["shards"]) == set(witness.EXECUTION_SHARDS)
     assert result["mode"] == "direct_execution" and result["status"] == "passed"
     assert result["failures"] == []
     assert (
@@ -196,7 +207,7 @@ def test_failed_or_skipped_step_never_becomes_a_passing_record(sample, step):
         ("WITNESS_ARTIFACT_ID", ""),
         ("WITNESS_ARTIFACT_DIGEST", SECRET),
         ("WITNESS_ARTIFACT_DIGEST", ""),
-        ("WITNESS_STEP_NATIVE", SECRET),
+        ("WITNESS_STEP_SHARDS", SECRET),
         ("ImageVersion", SECRET + "\n"),
     ],
 )
@@ -367,32 +378,42 @@ def test_workflow_records_after_execution_cleanup_and_upload_without_enabling_re
         Loader=yaml.BaseLoader,
     )
     assert workflow["permissions"] == {"contents": "read", "checks": "read", "actions": "read"}
-    job = workflow["jobs"]["application-core"]
-    assert job["timeout-minutes"] == "132"
-    steps = job["steps"]
-    original = {step["id"]: step for step in steps if "id" in step}
-    assert set(original) == set(witness.STEPS)
+    assert set(workflow["jobs"]) == {"ci-checkpoint", "build", "shard", "converge"}
+    ci_job = workflow["jobs"]["ci-checkpoint"]
+    build_job = workflow["jobs"]["build"]
+    shard_job = workflow["jobs"]["shard"]
+    converge_job = workflow["jobs"]["converge"]
+
+    assert ci_job["timeout-minutes"] == "40"
+    assert build_job["timeout-minutes"] == "20"
+    assert shard_job["timeout-minutes"] == "55"
+    assert converge_job["timeout-minutes"] == "10"
+    assert shard_job["strategy"]["matrix"]["shard"] == list(witness.EXECUTION_SHARDS)
+
+    shard_steps = {step["id"]: step for step in shard_job["steps"] if "id" in step}
     assert [
-        original[name].get("timeout-minutes")
-        for name in ("ci", "tools", "build", "cluster", "native", "cleanup")
-    ] == ["36", "5", "15", "10", "55", "5"]
-    assert original["receipts"]["with"]["name"] == "application-core-${{ github.run_id }}"
+        shard_steps[name].get("timeout-minutes")
+        for name in ("registry", "tools", "cluster", "native", "cleanup")
+    ] == ["5", "5", "10", "35", "5"]
+
+    steps = converge_job["steps"]
+    by_id = {step["id"]: step for step in steps if "id" in step}
+    assert by_id["receipts"]["with"]["name"] == "application-core-${{ github.run_id }}"
     producer, upload = steps[-2:]
     assert producer["if"] == upload["if"] == "always()"
     assert producer["timeout-minutes"] == upload["timeout-minutes"] == "1"
-    assert (
-        steps.index(original["native"])
-        < steps.index(original["cleanup"])
-        < steps.index(original["receipts"])
-        < steps.index(producer)
-    )
+    assert steps.index(by_id["converge"]) < steps.index(by_id["receipts"]) < steps.index(producer)
     expected = {
-        "WITNESS_STEP_" + key.upper(): "${{ steps." + key + ".outcome }}" for key in witness.STEPS
+        "WITNESS_STEP_CHECKOUT": "${{ steps.checkout.outcome }}",
+        "WITNESS_STEP_PROFILE": "${{ steps.profile.outcome }}",
+        "WITNESS_STEP_CI": "${{ needs.ci-checkpoint.result }}",
+        "WITNESS_STEP_BUILD": "${{ needs.build.result }}",
+        "WITNESS_STEP_SHARDS": "${{ needs.shard.result }}",
+        "WITNESS_STEP_CONVERGE": "${{ steps.converge.outcome }}",
+        "WITNESS_STEP_RECEIPTS": "${{ steps.receipts.outcome }}",
+        "WITNESS_ARTIFACT_ID": "${{ steps.receipts.outputs.artifact-id }}",
+        "WITNESS_ARTIFACT_DIGEST": "${{ steps.receipts.outputs.artifact-digest }}",
     }
-    expected.update(
-        WITNESS_ARTIFACT_ID="${{ steps.receipts.outputs.artifact-id }}",
-        WITNESS_ARTIFACT_DIGEST="${{ steps.receipts.outputs.artifact-digest }}",
-    )
     assert producer["env"] == expected
     assert producer["run"] == "python -m qualification.application.execution_witness"
     assert (
@@ -400,5 +421,6 @@ def test_workflow_records_after_execution_cleanup_and_upload_without_enabling_re
         == "application-execution-witness-${{ github.run_id }}-${{ github.run_attempt }}"
     )
     assert upload["with"]["if-no-files-found"] == "error"
-    assert not any("continue-on-error" in step for step in steps)
+    for job in workflow["jobs"].values():
+        assert not any("continue-on-error" in step for step in job["steps"])
     assert "toJSON(steps)" not in json.dumps(workflow)

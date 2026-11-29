@@ -13,7 +13,11 @@ import time
 from pathlib import Path
 
 from qualification.application import landing_asset as landing_asset_contract
-from qualification.application.budgets import APPLICATION_SECONDS
+from qualification.application.budgets import (
+    APPLICATION_SECONDS,
+    SHARD_APPLICATION_SECONDS,
+    SHARDS,
+)
 from qualification.application.receipt_limits import WORKFLOW_RECEIPT_MAX_BYTES
 from qualification.application.resource_profiles import (
     RESOURCE_PROFILES,
@@ -90,6 +94,31 @@ RECEIPTS = {
         ),
     ),
     "reporting-benchmark": ("assertions", ("reporting",)),
+}
+SHARD_RECEIPTS = {
+    "all": RECEIPTS,
+    "core": {
+        "django-web": ("setup", ("setup",)),
+        "assert-before": (
+            "assertions",
+            ("before-first", "before-nodes", "before-core", "before-showcase", "before-protocol"),
+        ),
+        "assert-after": (
+            "assertions",
+            ("after-first", "after-nodes", "after-core", "after-showcase", "after-protocol"),
+        ),
+        "reporting-benchmark": ("assertions", ("reporting",)),
+    },
+    "workflows": {
+        "django-web": ("setup", ("setup",)),
+        "assert-before": ("assertions", ("before-nodes", "before-workflows")),
+        "assert-after": ("assertions", ("after-nodes", "after-workflows")),
+    },
+    "rq2-workers": {
+        "django-web": ("setup", ("setup",)),
+        "assert-before": ("assertions", ("before-nodes", "before-rq2")),
+        "assert-after": ("assertions", ("after-nodes", "after-rq2")),
+    },
 }
 LAYERS = {
     "reporting": REPORTING_LAYER,
@@ -220,14 +249,22 @@ def parse_receipts(
 
 
 def collect(
-    kubectl, namespace: str, output: Path, image: str, *, expected_profile: dict | None = None
+    kubectl,
+    namespace: str,
+    output: Path,
+    image: str,
+    *,
+    expected_profile: dict | None = None,
+    shard: str = "all",
 ) -> dict:
+    if shard not in SHARD_RECEIPTS:
+        raise ValueError("Unknown application qualification shard")
     pods = json.loads(checked([*kubectl, "get", "pods", "-n", namespace, "-o", "json"]))["items"]
     identities = []
     collected = {}
     (web,) = [pod for pod in pods if pod["metadata"].get("labels", {}).get("app") == "django-web"]
     web_runtime = observe_web_runtime(web, image)
-    for app, (container, names) in RECEIPTS.items():
+    for app, (container, names) in SHARD_RECEIPTS[shard].items():
         (pod,) = [pod for pod in pods if pod["metadata"].get("labels", {}).get("app") == app]
         statuses = pod["status"].get("containerStatuses", []) + pod["status"].get(
             "initContainerStatuses", []
@@ -287,48 +324,62 @@ def collect(
     ):
         raise ValueError("Cold generation is not bound to the original receipt")
     (output / "producers.json").write_text(json.dumps(identities, indent=2), encoding="utf-8")
-    from qualification.application.protected_logs import validate_receipt as validate_log_receipt
+    if shard in {"all", "core"}:
+        from qualification.application.protected_logs import (
+            validate_receipt as validate_log_receipt,
+        )
 
-    for generation in ("before", "after"):
-        with (output / f"{generation}-protected-logs.json").open("rb") as stream:
-            raw = stream.read(2049)
-        if len(raw) > 2048:
-            raise ValueError("Protected log receipt exceeds its byte limit")
-        validate_log_receipt(json.loads(raw), generation)
-    validate_live_admin_assets(collected)
+        for generation in ("before", "after"):
+            with (output / f"{generation}-protected-logs.json").open("rb") as stream:
+                raw = stream.read(2049)
+            if len(raw) > 2048:
+                raise ValueError("Protected log receipt exceeds its byte limit")
+            validate_log_receipt(json.loads(raw), generation)
+    validate_live_admin_assets(collected, shard=shard)
     return web_runtime
 
 
-def validate_live_admin_assets(receipts: dict[str, bytes]) -> None:
+def validate_live_admin_assets(receipts: dict[str, bytes], *, shard: str = "all") -> None:
     """Require both identities on every current browser case in both generations."""
+    if shard not in SHARD_RECEIPTS:
+        raise ValueError("Unknown application qualification shard")
+    if shard == "rq2-workers":
+        return
     from qualification.application.workflow_browser import MAX_ASSET_BYTES
     from qualification.application.workflow_fixtures import workflow_cases
 
     baseline = None
     try:
         for generation in ("before", "after"):
-            first = json.loads(receipts[f"{generation}-first"])
-            trials = first["trials"]
-            if not isinstance(trials, list) or len(trials) != 2:
-                raise ValueError("Incomplete live Admin asset observations")
-            groups = [trial["observations"] for trial in trials]
-            if any(not isinstance(group, list) or len(group) != 1 for group in groups):
-                raise ValueError("Incomplete live Admin asset observations")
-            workflows = json.loads(receipts[f"{generation}-workflows"])["observations"]
-            cases = workflow_cases()
-            if not isinstance(workflows, dict) or set(workflows) != {case.name for case in cases}:
-                raise ValueError("Incomplete live Admin asset observations")
-            for case in cases:
-                attempts = workflows[case.name]
-                if (
-                    not isinstance(attempts, list)
-                    or len(attempts) != len(case.states)
-                    or any("browser_contract" in attempt for attempt in attempts[:-1])
-                ):
+            groups = []
+            if shard in {"all", "core"}:
+                first = json.loads(receipts[f"{generation}-first"])
+                trials = first["trials"]
+                if not isinstance(trials, list) or len(trials) != 2:
                     raise ValueError("Incomplete live Admin asset observations")
-                groups.append(attempts)
-            showcase = json.loads(receipts[f"{generation}-showcase"])["observation"]
-            groups.append([showcase])
+                first_groups = [trial["observations"] for trial in trials]
+                if any(not isinstance(group, list) or len(group) != 1 for group in first_groups):
+                    raise ValueError("Incomplete live Admin asset observations")
+                groups.extend(first_groups)
+            if shard in {"all", "workflows"}:
+                workflows = json.loads(receipts[f"{generation}-workflows"])["observations"]
+                cases = workflow_cases()
+                if not isinstance(workflows, dict) or set(workflows) != {
+                    case.name for case in cases
+                }:
+                    raise ValueError("Incomplete live Admin asset observations")
+                for case in cases:
+                    attempts = workflows[case.name]
+                    if (
+                        not isinstance(attempts, list)
+                        or len(attempts) != len(case.states)
+                        or any("browser_contract" in attempt for attempt in attempts[:-1])
+                    ):
+                        raise ValueError("Incomplete live Admin asset observations")
+                    groups.append(attempts)
+            if shard in {"all", "core"}:
+                showcase = json.loads(receipts[f"{generation}-showcase"])["observation"]
+                groups.append([showcase])
             for group in groups:
                 contract = group[-1]["browser_contract"]
                 assets = contract["admin_assets"]
@@ -525,10 +576,12 @@ def diagnose_progress_actors(kubectl, namespace: str, output: Path, pods: list) 
         print("Could not retain bounded actor diagnostics", flush=True)
 
 
-def run_test(command, kubectl, namespace: str) -> None:
+def run_test(
+    command, kubectl, namespace: str, *, deadline_seconds: int = APPLICATION_SECONDS
+) -> None:
     """Keep progress visible and stop on crashed containers instead of readiness timeout."""
     process = subprocess.Popen(command, stderr=subprocess.STDOUT)
-    deadline = time.monotonic() + APPLICATION_SECONDS
+    deadline = time.monotonic() + deadline_seconds
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -611,6 +664,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--validation-intent", choices=("acceptance", "diagnostic"), default="acceptance"
     )
+    parser.add_argument("--shard", choices=SHARDS, default="all")
     args = parser.parse_args(argv)
     try:
         profile = select_profile(args.resource_profile, args.validation_intent)
@@ -639,6 +693,7 @@ def main(argv=None) -> int:
                 "protectedLogOutput": str(args.output),
                 "protectedLogContext": args.context,
                 "protectedLogKubeconfigPaths": caller_kubeconfig_paths(),
+                "shard": args.shard,
                 **chainsaw_values(profile),
             }
         )
@@ -666,15 +721,27 @@ def main(argv=None) -> int:
         command += ["--kube-context", args.context, "--namespace", namespace]
         command += ["--kube-request-timeout=30s", "--report-format=XML", "--no-color"]
         command += ["--values", str(values), "--report-path", str(args.output), str(PROFILE)]
-        print(f"Running application core in owned namespace {namespace}", flush=True)
-        run_test(command, kubectl, namespace)
-        worker_images = observe_worker_images(
-            checked=checked,
-            kubectl=kubectl,
-            namespace=namespace,
-            image=args.image,
-            root=ROOT,
+        print(
+            f"Running application core shard={args.shard} in owned namespace {namespace}",
+            flush=True,
         )
+        if args.shard == "all":
+            run_test(command, kubectl, namespace)
+        else:
+            run_test(
+                command,
+                kubectl,
+                namespace,
+                deadline_seconds=SHARD_APPLICATION_SECONDS[args.shard],
+            )
+        if args.shard in {"all", "rq2-workers"}:
+            worker_images = observe_worker_images(
+                checked=checked,
+                kubectl=kubectl,
+                namespace=namespace,
+                image=args.image,
+                root=ROOT,
+            )
         passed = True
     except WorkerImageObservationError as error:
         try:
@@ -690,9 +757,23 @@ def main(argv=None) -> int:
         if uid is not None:
             print("Collecting application receipts and removing the owned namespace", flush=True)
             try:
-                web_runtime = collect(
-                    kubectl, namespace, args.output, args.image, expected_profile=profile
-                )
+                if args.shard == "all":
+                    web_runtime = collect(
+                        kubectl,
+                        namespace,
+                        args.output,
+                        args.image,
+                        expected_profile=profile,
+                    )
+                else:
+                    web_runtime = collect(
+                        kubectl,
+                        namespace,
+                        args.output,
+                        args.image,
+                        expected_profile=profile,
+                        shard=args.shard,
+                    )
                 validate_web_runtime(web_runtime, args.image)
                 observed_asset = observe_landing_asset(kubectl, namespace, web_runtime, args.image)
                 landing_asset_contract.validate_bound_record(observed_asset, web_runtime)
@@ -730,6 +811,7 @@ def main(argv=None) -> int:
                 print(f"Owned namespace cleanup failed: {namespace}")
         summary = {
             "status": "passed" if passed and cleaned else "failed",
+            "shard": args.shard,
             "namespace": namespace,
             "namespace_uid": uid,
             "namespace_removed": cleaned,

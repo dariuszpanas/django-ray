@@ -85,7 +85,13 @@ authorizes workflow execution, review, reuse or merge for an external new head.
 The fixed definition inventories identify 100 source blobs for each of two known
 versions: merged witness source `b98fa1b` and reviewed dependency source
 `784da1a`. Full commit and blob IDs in `qualification/witness_binding/profiles.json`
-are essential trust data, rather than runtime diagnostics. The checker verifies
+are essential trust data, rather than runtime diagnostics. Those historical
+`schema_version: 1` profiles remain preserved untouched for verifying earlier
+single-job runs; the parallel 3-shard Application Qualification workflow emits
+`schema_version: 2` execution witnesses converged across `core`, `workflows`, and
+`rq2-workers` shards while retaining the same `application-core-<run>` and
+`application-execution-witness-<run>-<attempt>` artifact names and 25 whitelisted
+files. The checker verifies
 that baked-in inventory's tracked-LF digest (normalizing CRLF checkout line
 endings) and matches the caller/called workflows,
 producer/profile/validator files, Application fixture, build files and Kubernetes
