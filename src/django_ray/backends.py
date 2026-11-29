@@ -57,6 +57,7 @@ from django_ray._result_tasks import (
 from django_ray._version import __version__ as django_ray_version
 from django_ray.conf.defaults import QUEUE_TIMEOUT_SECONDS_MAX
 from django_ray.conf.settings import get_settings
+from django_ray.conf.targets import encode_target_pool, normalize_target_pool
 from django_ray.decorators import get_ray_task_contract
 from django_ray.execution_protocol import (
     EXECUTION_METADATA_SCHEMA_VERSION,
@@ -428,10 +429,21 @@ def _build_task_errors(
     return []
 
 
+def _configured_target_pool(options: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(options, Mapping) or "RAY_TARGETS" not in options:
+        return None
+    raw_targets = options.get("RAY_TARGETS")
+    try:
+        return encode_target_pool(raw_targets)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
 def _resolve_backend_alias_for_queue(
     queue_name: str,
     *,
     ray_target_address: str | None = None,
+    ray_target_pool: str | None = None,
     preferred_alias: str | None = None,
 ) -> str:
     """Resolve the configured ``RayTaskBackend`` alias owning ``queue_name``.
@@ -439,8 +451,9 @@ def _resolve_backend_alias_for_queue(
     Mirrors Django 6 ``BaseTaskBackend`` semantics: an omitted ``QUEUES`` entry
     defaults to ``{"default"}``, while an empty sequence ``[]`` accepts any
     queue. When multiple ``RayTaskBackend`` aliases match, prefers an explicit
-    queue match over a wildcard, matching ``RAY_ADDRESS`` when persisted on the
-    execution row, and ``preferred_alias`` within the same match tier.
+    queue match over a wildcard, matching ``RAY_ADDRESS`` or ``RAY_TARGETS``
+    when persisted on the execution row, and ``preferred_alias`` within the
+    same match tier.
     """
     tasks_cfg = getattr(django_settings, "TASKS", None)
     if not isinstance(tasks_cfg, Mapping):
@@ -462,11 +475,18 @@ def _resolve_backend_alias_for_queue(
 
         options = backend_cfg.get("OPTIONS")
         configured_address = options.get("RAY_ADDRESS") if isinstance(options, Mapping) else None
-        target_matches = (
+        configured_pool = _configured_target_pool(options if isinstance(options, Mapping) else None)
+        address_matches = (
             ray_target_address is not None
             and isinstance(configured_address, str)
             and configured_address == ray_target_address
         )
+        pool_matches = (
+            ray_target_pool is not None
+            and configured_pool is not None
+            and configured_pool == ray_target_pool
+        )
+        target_matches = address_matches or pool_matches
 
         if "QUEUES" not in backend_cfg or backend_cfg.get("QUEUES") is None:
             effective_queues: set[str] | None = {"default"}
@@ -569,6 +589,7 @@ def _build_signal_task_result(
     alias = backend_alias or _resolve_backend_alias_for_queue(
         queue_name,
         ray_target_address=execution_snapshot.get("ray_target_address"),
+        ray_target_pool=execution_snapshot.get("ray_target_pool"),
     )
 
     task = _project_result_task(
@@ -706,6 +727,7 @@ def build_task_context(
     alias = backend_alias or _resolve_backend_alias_for_queue(
         execution_queue,
         ray_target_address=getattr(execution, "ray_target_address", None),
+        ray_target_pool=getattr(execution, "ray_target_pool", None),
         preferred_alias=task.backend if task is not None else None,
     )
     resolved_task = (
@@ -799,6 +821,7 @@ def build_task_context_for_active_execution(
     effective_run_after: datetime | None = active.run_after if active is not None else None
     explicit_backend_alias: str | None = active.backend_alias if active is not None else None
     ray_target_address: str | None = None
+    ray_target_pool: str | None = None
     enqueued_at: datetime = now
     started_at: datetime = now
     claimed_by_worker: str | None = None
@@ -813,6 +836,7 @@ def build_task_context_for_active_execution(
                     "priority",
                     "run_after",
                     "ray_target_address",
+                    "ray_target_pool",
                     "created_at",
                     "started_at",
                     "claimed_by_worker",
@@ -832,6 +856,8 @@ def build_task_context_for_active_execution(
                 effective_run_after = row["run_after"]
             if isinstance(row.get("ray_target_address"), str):
                 ray_target_address = row["ray_target_address"]
+            if isinstance(row.get("ray_target_pool"), str):
+                ray_target_pool = row["ray_target_pool"]
             if isinstance(row.get("created_at"), datetime):
                 enqueued_at = row["created_at"]
             if isinstance(row.get("started_at"), datetime):
@@ -847,6 +873,7 @@ def build_task_context_for_active_execution(
     resolved_alias = explicit_backend_alias or _resolve_backend_alias_for_queue(
         resolved_queue_name,
         ray_target_address=ray_target_address,
+        ray_target_pool=ray_target_pool,
         preferred_alias=task.backend,
     )
     effective_task = task.using(
@@ -950,6 +977,8 @@ class RayTaskBackend(BaseTaskBackend):
 
     Configuration options (in OPTIONS dict):
         - RAY_ADDRESS: Optional Ray Job cluster target (defaults to DJANGO_RAY)
+        - RAY_TARGETS: Optional sequence of named targets from DJANGO_RAY["TARGETS"]
+          (mutually exclusive with RAY_ADDRESS)
         - RAY_RUNTIME_ENV: Runtime environment for Ray workers
         - TIMEOUT_SECONDS: Optional positive per-task execution timeout
         - QUEUE_TIMEOUT_SECONDS: Positive queued-wait budget or None for unlimited
@@ -973,15 +1002,34 @@ class RayTaskBackend(BaseTaskBackend):
 
         # Extract Ray-specific options
         options = params.get("OPTIONS", {})
-        if "RAY_ADDRESS" in options:
+        config = get_settings()
+        has_ray_address = "RAY_ADDRESS" in options
+        has_ray_targets = "RAY_TARGETS" in options
+        if has_ray_address and has_ray_targets:
+            raise ImproperlyConfigured(
+                "django-ray: TASKS backend OPTIONS cannot configure both "
+                "'RAY_ADDRESS' and 'RAY_TARGETS'"
+            )
+        if has_ray_targets:
+            target_keys = normalize_target_pool(
+                options["RAY_TARGETS"],
+                config=config,
+                setting_name=f"TASKS[{alias!r}]['OPTIONS']['RAY_TARGETS']",
+            )
+            self.ray_target_keys: tuple[str, ...] = target_keys
+            self.ray_target_pool: str | None = encode_target_pool(target_keys)
+            ray_target_address: str | None = None
+        elif has_ray_address:
             explicit_address = options["RAY_ADDRESS"]
             if not isinstance(explicit_address, str) or not explicit_address.strip():
                 raise ImproperlyConfigured(
                     "django-ray: TASKS backend OPTIONS['RAY_ADDRESS'] must be a non-empty string"
                 )
-            ray_target_address: str | None = explicit_address
+            self.ray_target_keys = ()
+            self.ray_target_pool = None
+            ray_target_address = explicit_address
         else:
-            global_address = get_settings().get("RAY_ADDRESS")
+            global_address = config.get("RAY_ADDRESS")
             if global_address is None:
                 ray_target_address = None
             elif not isinstance(global_address, str) or not global_address.strip():
@@ -990,6 +1038,8 @@ class RayTaskBackend(BaseTaskBackend):
                 )
             else:
                 ray_target_address = global_address
+            self.ray_target_keys = ()
+            self.ray_target_pool = None
         self.ray_target_address = ray_target_address
         self.ray_address = ray_target_address
         self.runtime_env_profile = options.get("RUNTIME_ENV_PROFILE")
@@ -1081,6 +1131,7 @@ class RayTaskBackend(BaseTaskBackend):
                         input_reference=prepared_input.input_reference,
                         run_after=task.run_after,
                         ray_target_address=self.ray_target_address,
+                        ray_target_pool=self.ray_target_pool,
                         runtime_env_profile=stored_runtime_env.profile,
                         runtime_env_json=stored_runtime_env.serialized,
                         runtime_env_hash=stored_runtime_env.digest,

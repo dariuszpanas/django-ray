@@ -149,6 +149,7 @@ def get_task_summary(
         "finished_at": _isoformat(execution.finished_at),
         "last_heartbeat_at": _isoformat(execution.last_heartbeat_at),
         "claimed_by_worker": execution.claimed_by_worker,
+        "ray_target_key": execution.ray_target_key,
         "ray_job_id": execution.ray_job_id,
         "runtime_env_profile": execution.runtime_env_profile,
         "runtime_env_hash": execution.runtime_env_hash,
@@ -448,7 +449,10 @@ def _attempt_summary(attempt: Any, *, current: bool) -> dict[str, Any]:
     error_message, error_message_truncated = _bounded_diagnostic(attempt.error_message)
     return {
         "attempt_number": attempt.attempt_number,
+        "execution_generation": attempt.execution_generation,
         "state": attempt.state,
+        "ray_target_key": attempt.ray_target_key,
+        "ray_job_id": attempt.ray_job_id,
         "started_at": _isoformat(attempt.started_at),
         "finished_at": _isoformat(attempt.finished_at),
         "duration_seconds": _duration_seconds(attempt.started_at, attempt.finished_at),
@@ -469,7 +473,10 @@ def get_attempt_history(
     attempts = list(
         execution.attempts.only(
             "attempt_number",
+            "execution_generation",
             "state",
+            "ray_target_key",
+            "ray_job_id",
             "started_at",
             "finished_at",
             "error_message",

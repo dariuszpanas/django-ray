@@ -126,6 +126,7 @@ def _build_replay_context(
     effective_backend = _resolve_backend_alias_for_queue(
         execution_queue,
         ray_target_address=getattr(execution, "ray_target_address", None),
+        ray_target_pool=getattr(execution, "ray_target_pool", None),
         preferred_alias=resolved_task.backend,
     )
     effective_task = resolved_task.using(

@@ -70,6 +70,7 @@ CLAIM_UPDATE_FIELDS: tuple[str, ...] = (
     "workflow_progress_summary_json",
     "workflow_run_id",
     "workflow_plan_selection",
+    "ray_target_key",
     "ray_job_id",
     "ray_job_request_reference",
     "ray_target_address",

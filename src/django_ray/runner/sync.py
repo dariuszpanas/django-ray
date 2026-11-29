@@ -171,6 +171,7 @@ class SyncRunner(BaseRunner):
                 execute_kwargs["backend_alias"] = _resolve_backend_alias_for_queue(
                     raw_queue,
                     ray_target_address=getattr(task_execution, "ray_target_address", None),
+                    ray_target_pool=getattr(task_execution, "ray_target_pool", None),
                 )
             raw_priority = getattr(task_execution, "priority", None)
             if isinstance(raw_priority, int) and not isinstance(raw_priority, bool):

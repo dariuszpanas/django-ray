@@ -164,9 +164,35 @@ def load_ray_backend_queue_configuration(command: Any) -> RayBackendQueueConfigu
         ray_job_only = options.get("RAY_JOB_ONLY", False)
         if type(ray_job_only) is not bool:
             raise CommandError(f"TASKS backend {alias!r} OPTIONS['RAY_JOB_ONLY'] must be a boolean")
-        ray_target = options.get("RAY_ADDRESS", worker_settings.get("RAY_ADDRESS", "auto"))
-        if ray_target is not None and (not isinstance(ray_target, str) or not ray_target.strip()):
-            raise CommandError(f"TASKS backend {alias!r} RAY_ADDRESS must be a non-empty string")
+        has_ray_address = "RAY_ADDRESS" in options
+        has_ray_targets = "RAY_TARGETS" in options
+        if has_ray_address and has_ray_targets:
+            raise CommandError(
+                f"TASKS backend {alias!r} OPTIONS cannot configure both "
+                "'RAY_ADDRESS' and 'RAY_TARGETS'"
+            )
+        if has_ray_targets:
+            from django.core.exceptions import ImproperlyConfigured
+
+            from django_ray.conf.targets import normalize_target_pool
+
+            try:
+                normalize_target_pool(
+                    options["RAY_TARGETS"],
+                    config=worker_settings,
+                    setting_name=f"TASKS backend {alias!r} OPTIONS['RAY_TARGETS']",
+                )
+            except ImproperlyConfigured as error:
+                raise CommandError(str(error)) from None
+            ray_target: str | None = None
+        else:
+            ray_target = options.get("RAY_ADDRESS", worker_settings.get("RAY_ADDRESS", "auto"))
+            if ray_target is not None and (
+                not isinstance(ray_target, str) or not ray_target.strip()
+            ):
+                raise CommandError(
+                    f"TASKS backend {alias!r} RAY_ADDRESS must be a non-empty string"
+                )
 
         raw_queues = backend_config.get("QUEUES", [DEFAULT_TASK_QUEUE_NAME])
         if isinstance(raw_queues, (str, bytes)) or not isinstance(
@@ -1191,6 +1217,7 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
             task.workflow_run_id = None
             task.workflow_plan_selection = None
             promote_fn(task)
+            task.ray_target_key = None
             task.ray_job_id = None
             task.ray_job_request_reference = None
             task.ray_address = None
@@ -1239,6 +1266,7 @@ def handoff_unsubmitted_task(command: Any, task: Any) -> None:
             current.claimed_by_worker = None
             current.managed_with_django_ray_version = None
             current.last_heartbeat_at = None
+            current.ray_target_key = None
             current.ray_job_id = None
             current.ray_address = None
             current.save(
@@ -1248,6 +1276,7 @@ def handoff_unsubmitted_task(command: Any, task: Any) -> None:
                     "claimed_by_worker",
                     "managed_with_django_ray_version",
                     "last_heartbeat_at",
+                    "ray_target_key",
                     "ray_job_id",
                     "ray_address",
                 ]

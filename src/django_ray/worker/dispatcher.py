@@ -1369,12 +1369,14 @@ def persist_submission_tracking(
         filters["ray_job_id"] = expected_ray_job_id
     heartbeat_at = dt.now(UTC)
     updated = task_cls.objects.filter(**filters).update(
+        ray_target_key=handle.ray_target_key,
         ray_job_id=handle.ray_job_id,
         ray_address=handle.ray_address,
         last_heartbeat_at=heartbeat_at,
     )
     if not updated:
         return False
+    task.ray_target_key = handle.ray_target_key
     task.ray_job_id = handle.ray_job_id
     task.ray_address = handle.ray_address
     task.last_heartbeat_at = heartbeat_at
@@ -1402,18 +1404,24 @@ def release_submission_tracking(
         "ray_job_id": handle.ray_job_id,
         "ray_address": handle.ray_address,
     }
+    if handle.ray_target_key is None:
+        filters["ray_target_key__isnull"] = True
+    else:
+        filters["ray_target_key"] = handle.ray_target_key
     if expected_worker_id is None:
         filters["claimed_by_worker__isnull"] = True
     else:
         filters["claimed_by_worker"] = expected_worker_id
     heartbeat_at = dt.now(UTC)
     updated = task_cls.objects.filter(**filters).update(
+        ray_target_key=None,
         ray_job_id=None,
         ray_address=None,
         last_heartbeat_at=heartbeat_at,
     )
     if not updated:
         return False
+    task.ray_target_key = None
     task.ray_job_id = None
     task.ray_address = None
     task.last_heartbeat_at = heartbeat_at

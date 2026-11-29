@@ -1024,6 +1024,7 @@ def register_and_attach_ray_job_request(
     expected_worker = getattr(task_execution, "claimed_by_worker", None)
     expected_job_id = getattr(submission_handle, "ray_job_id", None)
     expected_address = getattr(submission_handle, "ray_address", None)
+    expected_target_key = getattr(submission_handle, "ray_target_key", None)
     bound_job_id = (
         f"{STRICT_RAY_JOB_REQUEST_REFERENCE_SUBMISSION_ID_PREFIX}{coordination_sha256(identity)}"
     )
@@ -1073,6 +1074,7 @@ def register_and_attach_ray_job_request(
                 "execution_generation",
                 "execution_protocol_version",
                 "claimed_by_worker",
+                "ray_target_key",
                 "ray_job_id",
                 "ray_address",
                 "callable_path",
@@ -1097,6 +1099,7 @@ def register_and_attach_ray_job_request(
             and current.claimed_by_worker == expected_worker
             and current.ray_job_id == expected_job_id
             and current.ray_address == expected_address
+            and current.ray_target_key == expected_target_key
             and current.callable_path == prepared.request.callable_path
             and current.args_json == prepared.request.serialized_args
             and current.kwargs_json == prepared.request.serialized_kwargs
@@ -1205,6 +1208,7 @@ def release_ray_job_request_reservation(
     expected_worker = getattr(task_execution, "claimed_by_worker", None)
     expected_job_id = getattr(submission_handle, "ray_job_id", None)
     expected_address = getattr(submission_handle, "ray_address", None)
+    expected_target_key = getattr(submission_handle, "ray_target_key", None)
     if (
         (using is not None and row_database is not None and using != row_database)
         or type(expected_pk) is not int
@@ -1226,6 +1230,7 @@ def release_ray_job_request_reservation(
         or not expected_address
         or getattr(task_execution, "ray_job_id", None) != expected_job_id
         or getattr(task_execution, "ray_address", None) != expected_address
+        or getattr(task_execution, "ray_target_key", None) != expected_target_key
         or getattr(task_execution, "ray_job_request_reference", None) != expected_reference
     ):
         return False
@@ -1258,6 +1263,7 @@ def release_ray_job_request_reservation(
                 "execution_generation",
                 "execution_protocol_version",
                 "claimed_by_worker",
+                "ray_target_key",
                 "ray_job_id",
                 "ray_address",
                 "ray_job_request_reference",
@@ -1276,6 +1282,7 @@ def release_ray_job_request_reservation(
                 and current.claimed_by_worker == expected_worker
                 and current.ray_job_id == expected_job_id
                 and current.ray_address == expected_address
+                and current.ray_target_key == expected_target_key
                 and current.ray_job_request_reference == expected_reference
             )
             or not _has_live_worker_lease(
@@ -1285,11 +1292,13 @@ def release_ray_job_request_reservation(
             )
         ):
             return False
+        current.ray_target_key = None
         current.ray_job_id = None
         current.ray_address = None
         current.ray_job_request_reference = None
         current.save(
             update_fields=[
+                "ray_target_key",
                 "ray_job_id",
                 "ray_address",
                 "ray_job_request_reference",
@@ -1297,6 +1306,7 @@ def release_ray_job_request_reservation(
             using=database,
         )
 
+    task_execution.ray_target_key = None
     task_execution.ray_job_id = None
     task_execution.ray_address = None
     task_execution.ray_job_request_reference = None

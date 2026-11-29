@@ -310,7 +310,9 @@ Named Ray target definitions for multi-cluster environments. Each key must match
 
 Every configured `RAY_ADDRESS` and `STATE_API_ADDRESS` in `TARGETS` is automatically
 registered in the trusted Ray address allowlist, and named targets use isolated HTTP
-client pools and headers so ambient Ray tokens cannot bleed across clusters.
+client pools and headers so ambient Ray tokens cannot bleed across clusters. Reference
+named targets from a Django task backend via `TASKS[alias]["OPTIONS"]["RAY_TARGETS"]`
+(mutually exclusive with `OPTIONS["RAY_ADDRESS"]`).
 
 ```python
 "TARGETS": {
