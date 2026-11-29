@@ -13,6 +13,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Count, Min, Q
 
 from django_ray.conf.settings import get_settings
+from django_ray.conf.targets import get_target_config, resolve_target_http_policy
 from django_ray.redaction import redact_text, redact_value
 from django_ray.workflow.plans import (
     PLAN_DOMAIN_SEPARATOR,
@@ -632,14 +633,18 @@ def get_workflow_node(
     return _workflow_node_from_progress(execution, node_id, progress)
 
 
-def _address_pinned_state_client(address: str) -> Any:
+def _address_pinned_state_client(
+    address: str,
+    *,
+    target_key: str | None = None,
+) -> Any:
     """Keep a selected State API endpoint authoritative over ambient Ray routes.
 
     Ray's StateApiClient constructor lets RAY_API_SERVER_ADDRESS and RAY_ADDRESS
     override its address argument. Initialize its inherited HTTP client with the
-    same independent resolver already used by the Jobs backend instead. Keep the
-    SDK's dependency check and base initialization rather than copying its HTTP,
-    authentication or TLS fields.
+    same independent resolver already used by the Jobs backend instead. When a
+    named target HTTP policy applies, pass its isolated headers and TLS verify
+    setting without consulting ambient Ray auth tokens.
     """
     from django_ray.runner.ray_job import (
         _resolve_submission_address,
@@ -657,14 +662,34 @@ def _address_pinned_state_client(address: str) -> Any:
             "installation: `pip install 'ray[default']``"
         )
     endpoint = _resolve_submission_address(validated)
+    config = get_settings()
+    http_policy = resolve_target_http_policy(config, target_key=target_key, address=validated)
+    if http_policy is None and target_key is None and endpoint != validated:
+        http_policy = resolve_target_http_policy(config, address=endpoint)
+
     client = state_api.StateApiClient.__new__(state_api.StateApiClient)
-    SubmissionClient.__init__(
-        client,
-        address=endpoint,
-        create_cluster_if_needed=False,
-        headers={"Content-Type": "application/json"},
-        cookies=None,
-    )
+    if http_policy is not None:
+        effective_headers = http_policy.headers_dict()
+        if not any(name.lower() == "content-type" for name in effective_headers):
+            effective_headers["Content-Type"] = "application/json"
+        SubmissionClient.__init__(
+            client,
+            address=endpoint,
+            create_cluster_if_needed=False,
+            headers=dict(effective_headers),
+            cookies=None,
+            verify=http_policy.tls_verify,
+        )
+        # Keep named-target headers isolated from Ray's global token loader.
+        client._headers = dict(effective_headers)
+    else:
+        SubmissionClient.__init__(
+            client,
+            address=endpoint,
+            create_cluster_if_needed=False,
+            headers={"Content-Type": "application/json"},
+            cookies=None,
+        )
     return client
 
 
@@ -672,6 +697,7 @@ def get_ray_task_state(
     ray_task_id: str,
     *,
     address: str | None = None,
+    target_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Query Ray's live State API for all attempts of a workflow node."""
     try:
@@ -679,7 +705,7 @@ def get_ray_task_state(
 
         from django_ray.runner.ray_job import validate_trusted_ray_address
 
-        selected = _state_api_address(address)
+        selected = _state_api_address(address, target_key=target_key)
         timeout = _state_api_timeout()
         if not selected:
             result = get_task(id=ray_task_id, address=selected, timeout=timeout)
@@ -687,7 +713,11 @@ def get_ray_task_state(
             from ray.util.state.common import GetApiOptions, StateResource
 
             validated = validate_trusted_ray_address(selected)
-            client = _address_pinned_state_client(validated)
+            client = (
+                _address_pinned_state_client(validated, target_key=target_key)
+                if target_key is not None
+                else _address_pinned_state_client(validated)
+            )
             task_id = ray_task_id if isinstance(ray_task_id, str) else ray_task_id.task_id().hex()
             result = client.get(
                 StateResource.TASKS,
@@ -757,6 +787,8 @@ def _address_pinned_log_stream(
     tail: int,
     suffix: str,
     timeout: int,
+    headers: dict[str, str] | None = None,
+    tls_verify: bool | str | None = None,
 ) -> Iterable[str]:
     """Stream logs directly from an address-pinned Ray State API endpoint."""
     from urllib.parse import urlencode
@@ -783,13 +815,17 @@ def _address_pinned_log_stream(
     url = f"{endpoint.rstrip('/')}/api/v0/logs/file?{params}"
 
     def _stream() -> Iterable[str]:
-        with state_api.requests.get(
-            url,
-            stream=True,
-            timeout=timeout,
-            allow_redirects=False,
-            headers=get_auth_headers_if_auth_enabled({}),
-        ) as response:
+        request_kwargs: dict[str, Any] = {
+            "stream": True,
+            "timeout": timeout,
+            "allow_redirects": False,
+        }
+        if headers is not None or tls_verify is not None:
+            request_kwargs["headers"] = dict(headers) if headers is not None else {}
+            request_kwargs["verify"] = True if tls_verify is None else tls_verify
+        else:
+            request_kwargs["headers"] = get_auth_headers_if_auth_enabled({})
+        with state_api.requests.get(url, **request_kwargs) as response:
             if 300 <= response.status_code < 400:
                 raise RayStateApiException(
                     f"Ray State API redirected log request (HTTP {response.status_code}); "
@@ -812,6 +848,7 @@ def _get_ray_task_logs_with_metadata(
     address: str | None,
     tail: int,
     max_bytes: int,
+    target_key: str | None = None,
 ) -> tuple[dict[str, str], dict[str, bool]]:
     from ray.util.state import get_log
 
@@ -820,28 +857,45 @@ def _get_ray_task_logs_with_metadata(
         validate_trusted_ray_address,
     )
 
-    state_address = _state_api_address(address)
+    state_address = _state_api_address(address, target_key=target_key)
     timeout = _state_api_timeout()
     resolved_endpoint: str | None = None
+    http_policy = None
     if state_address:
         validated = validate_trusted_ray_address(state_address)
         resolved_endpoint = _resolve_submission_address(validated)
+        config = get_settings()
+        http_policy = resolve_target_http_policy(config, target_key=target_key, address=validated)
+        if http_policy is None and target_key is None and resolved_endpoint != validated:
+            http_policy = resolve_target_http_policy(config, address=resolved_endpoint)
     use_pinned_http = bool(
         resolved_endpoint and getattr(get_log, "__module__", "") == "ray.util.state.api"
     )
     logs: dict[str, str] = {}
     truncated: dict[str, bool] = {}
     for suffix in ("out", "err"):
-        stream = (
-            _address_pinned_log_stream(
-                resolved_endpoint or "",
-                task_id=ray_task_id,
-                tail=tail,
-                suffix=suffix,
-                timeout=timeout,
+        if use_pinned_http:
+            stream = (
+                _address_pinned_log_stream(
+                    resolved_endpoint or "",
+                    task_id=ray_task_id,
+                    tail=tail,
+                    suffix=suffix,
+                    timeout=timeout,
+                    headers=http_policy.headers_dict(),
+                    tls_verify=http_policy.tls_verify,
+                )
+                if http_policy is not None
+                else _address_pinned_log_stream(
+                    resolved_endpoint or "",
+                    task_id=ray_task_id,
+                    tail=tail,
+                    suffix=suffix,
+                    timeout=timeout,
+                )
             )
-            if use_pinned_http
-            else get_log(
+        else:
+            stream = get_log(
                 address=resolved_endpoint,
                 task_id=ray_task_id,
                 tail=tail,
@@ -849,7 +903,6 @@ def _get_ray_task_logs_with_metadata(
                 timeout=timeout,
                 filter_ansi_code=True,
             )
-        )
         logs[suffix], truncated[suffix] = _bounded_log_text(
             stream,
             max_bytes=max_bytes,
@@ -861,6 +914,7 @@ def get_ray_task_logs(
     ray_task_id: str,
     *,
     address: str | None = None,
+    target_key: str | None = None,
     tail: int = 200,
     max_bytes: int = DEFAULT_RAY_LOG_MAX_BYTES,
 ) -> dict[str, str]:
@@ -872,6 +926,7 @@ def get_ray_task_logs(
             address=address,
             tail=tail,
             max_bytes=max_bytes,
+            target_key=target_key,
         )
         return logs
     except Exception as error:
@@ -945,9 +1000,26 @@ def get_workflow_node_snapshot(
     }
 
 
-def _state_api_address(address: str | None) -> str | None:
+def _state_api_address(
+    address: str | None,
+    *,
+    target_key: str | None = None,
+) -> str | None:
     if address is not None:
         return address
+    if target_key is not None:
+        target = get_target_config(get_settings(), target_key)
+        if target is None:
+            raise ImproperlyConfigured(
+                f"django-ray: unknown Ray target {target_key!r} in DJANGO_RAY['TARGETS']"
+            )
+        effective = target.effective_state_api_address
+        if effective is not None:
+            return effective
+        raise ImproperlyConfigured(
+            f"django-ray: Ray target {target_key!r} does not configure an HTTP(S) "
+            "STATE_API_ADDRESS or RAY_ADDRESS"
+        )
     configured = get_settings().get("RAY_STATE_API_ADDRESS")
     if configured:
         return str(configured)

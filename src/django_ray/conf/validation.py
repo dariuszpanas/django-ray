@@ -22,6 +22,7 @@ from django_ray.conf.defaults import (
     TASK_ATTEMPT_ADMIN_MODES,
     WORKFLOW_PROGRESS_RUNTIME_REPORTING_POLICIES,
 )
+from django_ray.conf.targets import parse_targets_config, validate_targets_config
 
 
 def _read_merged_settings() -> dict[str, Any]:
@@ -110,6 +111,8 @@ def validate_settings(
         raise ImproperlyConfigured(
             "django-ray: RAY_STATE_API_ADDRESS must be a non-empty string or None"
         )
+
+    validate_targets_config(config)
 
     # Validate runner choice
     valid_runners = ("ray_job", "ray_core")
@@ -591,6 +594,23 @@ def check_django_ray_settings(
                     id="django_ray.W003",
                 )
             )
+
+    insecure_targets = sorted(
+        key for key, target in parse_targets_config(config).items() if target.tls_verify is False
+    )
+    if insecure_targets:
+        targets_text = ", ".join(insecure_targets)
+        messages.append(
+            CheckWarning(
+                "One or more named Ray targets disable TLS certificate verification "
+                f"(TLS_VERIFY=False): {targets_text}.",
+                hint=(
+                    "Set TLS_VERIFY to True or a CA certificate bundle path for production "
+                    "targets, or silence django_ray.W004 if disabled verification is intentional."
+                ),
+                id="django_ray.W004",
+            )
+        )
 
     return messages
 
