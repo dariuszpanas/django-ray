@@ -29,6 +29,7 @@ TASKS = {
 DJANGO_RAY = {
     "RUNNER": "ray_job",
     "RAY_ADDRESS": "http://127.0.0.1:8265",
+    "ALLOWED_CALLABLE_MODULES": ["qualification.cancellation"],
     "DEFAULT_CONCURRENCY": 1,
     "MAX_TASK_ATTEMPTS": 3,
     "WORKER_LEASE_SECONDS": 60,

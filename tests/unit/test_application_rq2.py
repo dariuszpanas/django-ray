@@ -699,11 +699,28 @@ def test_missing_request_requires_fixed_exit_and_no_public_payload(bound_job, fa
 def test_negative_submission_uses_real_preparation_and_typed_delete(
     tmp_path, settings, monkeypatch, capsys, missing_marker
 ):
-    from django_ray.models import RayTaskExecution, TaskInputPayload
+    from django_ray.execution_protocol import (
+        SUPPORTED_EXECUTION_PROTOCOL_RANGE,
+        WORKER_CAPABILITY_SCHEMA_VERSION,
+    )
+    from django_ray.models import RayTaskExecution, TaskInputPayload, TaskWorkerLease
     from django_ray.ray_job_request_storage import (
         RayJobRequestLoadError,
         decode_ray_job_request_locator,
         load_ray_job_request,
+    )
+
+    # Mirror verify(): a prior manager lease already exists before missing_submission runs.
+    TaskWorkerLease.objects.create(
+        worker_id="prior-stopped-rq2-manager",
+        hostname="prior-host",
+        pid=1234,
+        queue_name=probe.QUEUE,
+        capability_schema_version=WORKER_CAPABILITY_SCHEMA_VERSION,
+        min_supported_execution_protocol_version=SUPPORTED_EXECUTION_PROTOCOL_RANGE.minimum,
+        max_supported_execution_protocol_version=SUPPORTED_EXECUTION_PROTOCOL_RANGE.maximum,
+        legacy_admission_token=None,
+        is_active=False,
     )
 
     settings.DJANGO_RAY = {

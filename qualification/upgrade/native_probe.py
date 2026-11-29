@@ -390,8 +390,8 @@ def run_work(root, *, check_completion_encoding=False):
             assert row.state == "FAILED" and row.attempt_number == 1
             assert marker.read_text() == "x"
             assert row.error_message == (
-                "Task completion could not be encoded. Application effects may "
-                "have occurred; assess them before manually retrying."
+                "Task completion could not be encoded (non-finite float). "
+                "Application effects may have occurred; assess them before manually retrying."
             )
             assert not row.error_traceback
             if settings.RUNNER == "ray_job":
