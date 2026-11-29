@@ -45,7 +45,11 @@ from django_ray.runner.leasing import (
     generate_worker_id,
     get_heartbeat_interval,
 )
-from django_ray.runner.maintenance import MaintenanceCandidate, MaintenanceScan
+from django_ray.runner.maintenance import (
+    IndexedActiveTaskMap,
+    MaintenanceCandidate,
+    MaintenanceScan,
+)
 from django_ray.runner.polling import AdaptivePollingPolicy
 from django_ray.runner.ray_core import RayCoreHandle, RayCoreRunner
 from django_ray.runner.reconciliation import (
@@ -207,7 +211,7 @@ class Command(BaseCommand):
         self.lease_ownership_lost = False
         self.worker_id = generate_worker_id()
         self.logger = get_worker_logger(self.worker_id)
-        self.active_tasks: dict[int, str] = {}
+        self._active_tasks: IndexedActiveTaskMap = IndexedActiveTaskMap()
         self.active_task_identities: dict[int, tuple[int, int]] = {}
         self.ray_core_runner: RayCoreRunner | None = None
         self.sync_runner: SyncRunner | None = None
@@ -265,6 +269,18 @@ class Command(BaseCommand):
         ] = {}
         self._allow_sync_heartbeat_in_memory: bool = False
         self._pending_ray_init: tuple[tuple[str, int], Any, Any] | None = None
+
+    @property
+    def active_tasks(self) -> IndexedActiveTaskMap:
+        """Tracked active Ray Job task PKs backed by a sorted key index."""
+        return self._active_tasks
+
+    @active_tasks.setter
+    def active_tasks(self, value: Mapping[int, Any]) -> None:
+        if isinstance(value, IndexedActiveTaskMap):
+            self._active_tasks = value
+        else:
+            self._active_tasks = IndexedActiveTaskMap(value)
 
     def _new_polling_policy(self) -> AdaptivePollingPolicy:
         """Build polling jitter from the current worker identity."""

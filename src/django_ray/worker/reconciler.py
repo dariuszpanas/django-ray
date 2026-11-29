@@ -5,7 +5,6 @@ from __future__ import annotations
 import time as stdlib_time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from heapq import nsmallest
 from typing import Any
 
 from django.db import DatabaseError, InterfaceError, transaction
@@ -49,7 +48,7 @@ from django_ray.runner.cancellation import (
 from django_ray.runner.cancellation import (
     request_remote_cancellation as default_request_remote_cancellation,
 )
-from django_ray.runner.maintenance import MAINTENANCE_PAGE_SIZE
+from django_ray.runner.maintenance import MAINTENANCE_PAGE_SIZE, select_active_task_page
 from django_ray.runner.ray_core import RayCoreHandle, RayCoreRunner
 from django_ray.runner.reconciliation import (
     get_stuck_timeout as default_get_stuck_timeout,
@@ -1538,17 +1537,15 @@ def poll_ray_job_completions(command: Any) -> int:
         return 0
 
     task_cls = task_model(command)
-    task_ids = nsmallest(
-        32,
-        (
-            task_pk
-            for task_pk in command.active_tasks
-            if command._ray_job_completion_cursor < task_pk <= command._ray_job_completion_cycle_end
-        ),
+    selection = select_active_task_page(
+        command.active_tasks,
+        cursor=command._ray_job_completion_cursor,
+        cycle_end=command._ray_job_completion_cycle_end,
+        page_size=MAINTENANCE_PAGE_SIZE,
+        detect_more=False,
     )
-    if not task_ids:
-        command._ray_job_completion_cycle_end = max(command.active_tasks)
-        task_ids = nsmallest(32, command.active_tasks)
+    task_ids = selection.task_ids
+    command._ray_job_completion_cycle_end = selection.cycle_end
     command._ray_job_completion_cursor = task_ids[-1]
     tracking = {
         task_pk: (command.active_tasks[task_pk], command.active_task_identities[task_pk])
@@ -1611,22 +1608,18 @@ def active_reconciliation_page(command: Any) -> list[int]:
     if not command.active_tasks:
         command._active_reconciliation_pending = False
         return []
-    task_ids = nsmallest(
-        MAINTENANCE_PAGE_SIZE + 1,
-        (
-            pk
-            for pk in command.active_tasks
-            if command._active_reconciliation_cursor
-            < pk
-            <= command._active_reconciliation_cycle_end
-        ),
+    selection = select_active_task_page(
+        command.active_tasks,
+        cursor=command._active_reconciliation_cursor,
+        cycle_end=command._active_reconciliation_cycle_end,
+        page_size=MAINTENANCE_PAGE_SIZE,
+        detect_more=True,
     )
-    if not task_ids:
+    if selection.wrapped:
         command._active_reconciliation_cursor = 0
-        command._active_reconciliation_cycle_end = max(command.active_tasks)
-        task_ids = nsmallest(MAINTENANCE_PAGE_SIZE + 1, command.active_tasks)
-    command._active_reconciliation_pending = len(task_ids) > MAINTENANCE_PAGE_SIZE
-    return task_ids[:MAINTENANCE_PAGE_SIZE]
+        command._active_reconciliation_cycle_end = selection.cycle_end
+    command._active_reconciliation_pending = selection.has_more
+    return selection.task_ids
 
 
 def _flush_ray_job_monitor_heartbeats(
