@@ -389,6 +389,10 @@ def test_workflow_records_after_execution_cleanup_and_upload_without_enabling_re
     assert shard_job["timeout-minutes"] == "55"
     assert converge_job["timeout-minutes"] == "10"
     assert shard_job["strategy"]["matrix"]["shard"] == list(witness.EXECUTION_SHARDS)
+    assert shard_job["needs"] == ["ci-checkpoint", "build"]
+    assert "needs.ci-checkpoint.result == 'success'" in shard_job["if"]
+    assert "inputs.mode == 'diagnostic'" in shard_job["if"]
+    assert "needs.build.result == 'success'" in shard_job["if"]
     assert build_job["outputs"] == {
         "build_artifact": "${{ steps.build.outputs.build_artifact }}",
         "registry_artifact": "${{ steps.build.outputs.registry_artifact }}",
