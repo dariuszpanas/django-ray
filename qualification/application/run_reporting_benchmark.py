@@ -54,7 +54,16 @@ def validate_receipt(value):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--shard", choices=("all", "core", "workflows", "rq2-workers"), default="all"
+    )
     args = parser.parse_args(argv)
+    if args.shard not in {"all", "core"}:
+        print(
+            json.dumps({"reporting_benchmark": "skipped", "shard": args.shard}, sort_keys=True),
+            flush=True,
+        )
+        return 0
     receipt = {
         "schema_version": 1,
         "layer": LAYER,

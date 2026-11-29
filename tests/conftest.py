@@ -115,6 +115,7 @@ REPO_POLICY_TEST_PREFIXES: tuple[str, ...] = (
     "test_application_api_",
     "test_application_budget_accounting",
     "test_application_chainsaw",
+    "test_application_converge",
     "test_application_execution_witness",
     "test_application_first_workflows",
     "test_application_generation",

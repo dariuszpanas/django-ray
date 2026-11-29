@@ -30,17 +30,19 @@ def test_outer_wall_clock_accounts_for_every_new_sequential_phase():
     )
     assert budgets.APPLICATION_SECONDS == 2160 + 2 * (180 + 120 + 30) == 2820
     assert budgets.NATIVE_STEP_SECONDS == 2820 + 180 + 300 == 55 * 60
+    assert budgets.SHARD_STEP_SECONDS == 1620 + 180 + 300 == 35 * 60
+    assert set(budgets.SHARD_APPLICATION_SECONDS) == set(budgets.SHARDS)
     assert budgets.GENERATION_JOB_SECONDS == 180 + 600 + 180 + 180 + 120 + 30 == 1290
     assert budgets.GENERATION_ASSERT_SECONDS == 1305
     config = yaml.safe_load((ROOT / ".github/workflows/application-qualification.yml").read_text())
-    job = config["jobs"]["application-core"]
-    assert job["timeout-minutes"] == 132
+    job = config["jobs"]["shard"]
+    assert job["timeout-minutes"] == 55
     native = next(
         step
         for step in job["steps"]
         if "qualification.application.run_chainsaw" in step.get("run", "")
     )
-    assert native["timeout-minutes"] * 60 == budgets.NATIVE_STEP_SECONDS
+    assert native["timeout-minutes"] * 60 == budgets.SHARD_STEP_SECONDS
     manifest = yaml.safe_load((ROOT / "qualification/application/core.yaml").read_text())
     jobs = [
         item

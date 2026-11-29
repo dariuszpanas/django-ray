@@ -349,11 +349,16 @@ def main(argv=None) -> int:
     parser.add_argument("--kubeconfig-paths")
     parser.add_argument("--image")
     parser.add_argument("--generation", choices=("before", "after"))
+    parser.add_argument(
+        "--shard", choices=("all", "core", "workflows", "rq2-workers"), default="all"
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.inspect_stdin or args.inspect_status:
             inspect_stdin(status_only=args.inspect_status)
+        elif args.shard not in {"all", "core"}:
+            return 0
         else:
             if (
                 not args.namespace

@@ -381,3 +381,61 @@ def test_phase_markers_do_not_change_receipt_collection(monkeypatch, capsys):
         }
     ).encode()
     assert set(parse_receipts(raw, ("before-core",))) == {"before-core"}
+
+
+@pytest.mark.parametrize(
+    ("shard", "expected_commands", "expected_phases", "expected_budgets"),
+    [
+        (
+            "core",
+            ["first", "nodes", "core", "showcase", "protocol"],
+            ["first", "existing", "showcase", "protocol"],
+            [("first", 180), ("nodes", 300), ("core", 300), ("showcase", 176), ("protocol", 116)],
+        ),
+        (
+            "workflows",
+            ["nodes", "workflows"],
+            ["nodes", "workflows"],
+            [("nodes", 90), ("workflows", 480)],
+        ),
+        (
+            "rq2-workers",
+            ["nodes", "rq2"],
+            ["nodes", "rq2"],
+            [("nodes", 90), ("rq2", 180)],
+        ),
+    ],
+)
+def test_sharded_generation_schedules_and_budgets(
+    monkeypatch, capsys, shard, expected_commands, expected_phases, expected_budgets
+):
+    commands = runner.generation_commands(
+        "after", "http://django-web:8000", Path("/credentials/token"), shard=shard
+    )
+    assert [name for name, _ in commands] == expected_commands
+    nodes_cmd = dict(commands)["nodes"]
+    assert "--previous-receipt" in nodes_cmd
+
+    now = [0.0]
+    observed = []
+    monkeypatch.setattr(runner.time, "monotonic", lambda: now[0])
+
+    def execute(argv, timeout):
+        observed.append((argv[0], timeout))
+        return 0
+
+    monkeypatch.setattr(runner, "run_command", execute)
+    sharded = tuple((name, [name]) for name in expected_commands)
+    assert runner.run_phases(sharded, shard=shard) == 0
+    assert observed == expected_budgets
+    markers = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [m["generation_phase"] for m in markers if m["status"] == "passed"] == expected_phases
+
+
+def test_unknown_shard_rejected_for_commands_and_phases(capsys):
+    with pytest.raises(ValueError, match="Unknown application qualification shard"):
+        runner.generation_commands(
+            "before", "http://django-web:8000", Path("/credentials/token"), shard="unknown"
+        )
+    assert runner.run_phases(_commands(), shard="unknown") == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "incomplete_command_set"

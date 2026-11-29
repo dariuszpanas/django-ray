@@ -400,12 +400,16 @@ The host runner and receipt validators use only Python's standard library. Djang
 Ray execution helpers load inside the application fixture, not during host startup or
 receipt collection.
 Never create or resize a shared cluster merely to run this test. The path-selected
-[Application Qualification workflow](../../.github/workflows/application-qualification.yml) waits
-for the current source Linux `CI Gate`, then hosts this stage on a disposable GitHub Actions Linux
-Kind cluster with a 3-CPU/12-GiB node limit. Its local image registry has a separate 0.25-CPU/128-MiB
-limit. Builds precede cluster creation on the hosted 4-CPU/16-GiB VM; normal docs-only PRs do not
-trigger this supplemental workload. It also supports manual `workflow_dispatch`. The three PVCs require same-node ReadWriteOnce storage;
-pass Kind's `standard` StorageClass or Docker Desktop's `hostpath` explicitly.
+[Application Qualification workflow](../../.github/workflows/application-qualification.yml) builds
+the committed candidate image once on a disposable 4-CPU/16-GiB VM, exports the read-only local
+registry blob archive, fans out three parallel disposable Kind shards (`core`, `workflows`, and
+`rq2-workers`, each with a 3-CPU/12-GiB node limit, 0.25-CPU/128-MiB read-only registry, and full
+`before` + `after` cold-Ray replacement), and converges all receipts alongside the exact-source
+Linux `CI Gate` checkpoint into one unified `application-core-<run>` bundle and `schema_version: 2`
+execution witness. Normal docs-only PRs do not trigger this supplemental workload. It also supports
+manual `workflow_dispatch`. For local single-cluster runs, `--shard all` remains the default, or pass
+`--shard core|workflows|rq2-workers` to run one slice directly. The three PVCs require same-node
+ReadWriteOnce storage; pass Kind's `standard` StorageClass or Docker Desktop's `hostpath` explicitly.
 
 Build the root Dockerfile and `qualification/application/Dockerfile` from the same clean committed
 Git archive, with Python 3.12/Linux amd64 matching the pinned stock Ray image. The derived image
@@ -452,7 +456,7 @@ cleanup of the exact recorded namespace; no cluster deletion or shared resource 
 
 ### Resource and evidence boundaries
 
-Source inventory, conservatively counting all three serial Jobs and init peaks, is **2.8 CPU, 10240 MiB
+Source inventory, conservatively counting all three serial Jobs and init peaks, is **3.4 CPU, 10240 MiB
 memory, 3456 MiB ephemeral storage, eight Pods and 1408 MiB PVC requests**. Every source container has
 non-root identity, no service-account token, a read-only root filesystem and explicit limits.
 KubeRay, Kubernetes, image builds and the host-side Chainsaw process are additional reservations.

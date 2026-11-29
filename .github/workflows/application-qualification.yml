@@ -25,12 +25,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  application-core:
-    if: github.event_name != 'pull_request_target'
-    name: Application Core (Linux)
+  ci-checkpoint:
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      (github.event_name != 'workflow_dispatch' || inputs.mode != 'diagnostic')
+    name: Application CI Checkpoint
     runs-on: ubuntu-latest
-    # 36m CI prerequisite + 90m setup/workload/cleanup + 2m witness + 4m overhead.
-    timeout-minutes: 132
+    timeout-minutes: 40
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Require the current source Linux CI checkpoint
+        id: ci
+        timeout-minutes: 36
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/wait_for_ci_checkpoint.py
+
+  build:
+    if: github.event_name != 'pull_request_target'
+    name: Application Build (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       VALIDATION_INTENT: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'diagnostic' && 'diagnostic' || 'acceptance' }}
@@ -51,39 +72,15 @@ jobs:
           select_profile(os.environ['RESOURCE_PROFILE'], os.environ['VALIDATION_INTENT'])
           PY
 
-      - name: Require the current source Linux CI checkpoint
-        id: ci
-        if: env.VALIDATION_INTENT == 'acceptance'
-        timeout-minutes: 36
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/wait_for_ci_checkpoint.py
-
-      - name: Install pinned public test tools
-        id: tools
-        timeout-minutes: 5
-        working-directory: ${{ runner.temp }}
-        run: |
-          python -m pip install PyYAML==6.0.3
-          curl -fsSL -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
-          curl -fsSL -o chainsaw.tar.gz https://github.com/kyverno/chainsaw/releases/download/v0.2.15/chainsaw_linux_amd64.tar.gz
-          echo '295d226c89f126c0a97775d364be149f47a810c8a3f9829ee410583d0c1abe3c  chainsaw.tar.gz' | sha256sum -c -
-          tar -xzf chainsaw.tar.gz chainsaw
-          curl -fsSL -o helm.tar.gz https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz
-          echo 'a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496  helm.tar.gz' | sha256sum -c -
-          tar -xzf helm.tar.gz linux-amd64/helm
-          curl -fsSL -o kubectl https://dl.k8s.io/release/v1.35.8/bin/linux/amd64/kubectl
-          echo '874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf  kubectl' | sha256sum -c -
-          sudo install kind chainsaw kubectl linux-amd64/helm /usr/local/bin/
-
       - name: Build the committed candidate with a disposable local registry
         id: build
         timeout-minutes: 15
         run: |
           # The hosted VM is the 4-CPU/16-GiB build boundary; no cluster exists yet.
-          docker run -d --name application-registry --cpus=0.25 --memory=128m \
-            --pids-limit=128 -p 127.0.0.1:5001:5000 \
+          mkdir -p "$RUNNER_TEMP/registry-data" "$RUNNER_TEMP/application-registry"
+          docker run -d --name application-registry --user "$(id -u):$(id -g)" \
+            --cpus=0.25 --memory=128m --pids-limit=128 -p 127.0.0.1:5001:5000 \
+            -v "$RUNNER_TEMP/registry-data:/var/lib/registry" \
             registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
           mkdir "$RUNNER_TEMP/application-source" "$RUNNER_TEMP/application-build"
           echo "$VALIDATION_INTENT" | tee "$RUNNER_TEMP/application-build/validation-intent.txt"
@@ -106,7 +103,6 @@ jobs:
             -t localhost:5001/application-core:candidate "$RUNNER_TEMP/application-source"
           docker push localhost:5001/application-core:candidate
           image=$(docker image inspect localhost:5001/application-core:candidate --format '{{index .RepoDigests 0}}')
-          echo "APPLICATION_IMAGE=$image" >> "$GITHUB_ENV"
           docker image inspect "$base" "$image" > "$RUNNER_TEMP/application-build/images.json"
           python - <<'PY'
           import json, os
@@ -116,6 +112,123 @@ jobs:
           if not layers or image['RootFS']['Layers'][:len(layers)] != layers:
               raise SystemExit('Application image does not inherit the verified source base')
           PY
+          docker stop -t 5 application-registry
+          docker rm -f application-registry
+          tar -cf "$RUNNER_TEMP/application-registry/registry.tar" -C "$RUNNER_TEMP/registry-data" .
+          (cd "$RUNNER_TEMP/application-registry" && sha256sum registry.tar) > "$RUNNER_TEMP/application-build/registry.sha256"
+
+      - name: Remove only this job's disposable build registry
+        if: always()
+        timeout-minutes: 2
+        run: |
+          if docker container inspect application-registry >/dev/null 2>&1; then docker rm -f application-registry; fi
+
+      - name: Upload candidate build identity
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/application-build/source.txt
+            ${{ runner.temp }}/application-build/source.sha256
+            ${{ runner.temp }}/application-build/images.json
+            ${{ runner.temp }}/application-build/validation-intent.txt
+            ${{ runner.temp }}/application-build/resource-profile.txt
+            ${{ runner.temp }}/application-build/registry.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload candidate registry archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-registry-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-registry/registry.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  shard:
+    if: github.event_name != 'pull_request_target'
+    needs: build
+    name: Application Core (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, workflows, rq2-workers]
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      VALIDATION_INTENT: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'diagnostic' && 'diagnostic' || 'acceptance' }}
+      RESOURCE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.resource_profile || 'standard' }}
+      APPLICATION_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Download candidate build identity
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: application-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-build
+
+      - name: Download candidate registry archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: application-registry-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-registry
+
+      - name: Verify candidate build identity and start read-only local registry
+        id: registry
+        timeout-minutes: 5
+        run: |
+          test "$(sed -n '1p' "$RUNNER_TEMP/application-build/source.txt")" = "$(git rev-parse HEAD)"
+          test "$(sed -n '2p' "$RUNNER_TEMP/application-build/source.txt")" = "$(git rev-parse 'HEAD^{tree}')"
+          (cd "$RUNNER_TEMP/application-registry" && sha256sum --check "$RUNNER_TEMP/application-build/registry.sha256")
+          mkdir -p "$RUNNER_TEMP/registry-data"
+          tar -xf "$RUNNER_TEMP/application-registry/registry.tar" -C "$RUNNER_TEMP/registry-data"
+          rm -f "$RUNNER_TEMP/application-registry/registry.tar"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          base, image = json.loads((Path(os.environ['RUNNER_TEMP']) / 'application-build/images.json').read_text())
+          layers = base['RootFS']['Layers']
+          if not layers or image['RootFS']['Layers'][:len(layers)] != layers:
+              raise SystemExit('Application image does not inherit the verified source base')
+          ref = image['RepoDigests'][0]
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              env.write(f'APPLICATION_IMAGE={ref}\n')
+          PY
+          docker run -d --name application-registry --user "$(id -u):$(id -g)" \
+            --cpus=0.25 --memory=128m --pids-limit=128 -p 127.0.0.1:5001:5000 \
+            -e 'REGISTRY_STORAGE_MAINTENANCE_READONLY={"enabled":true}' \
+            -v "$RUNNER_TEMP/registry-data:/var/lib/registry:ro" \
+            registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+          for _ in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:5001/v2/ >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:5001/v2/ >/dev/null
+
+      - name: Install pinned public test tools
+        id: tools
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m pip install PyYAML==6.0.3
+          curl -fsSL -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
+          curl -fsSL -o chainsaw.tar.gz https://github.com/kyverno/chainsaw/releases/download/v0.2.15/chainsaw_linux_amd64.tar.gz
+          echo '295d226c89f126c0a97775d364be149f47a810c8a3f9829ee410583d0c1abe3c  chainsaw.tar.gz' | sha256sum -c -
+          tar -xzf chainsaw.tar.gz chainsaw
+          curl -fsSL -o helm.tar.gz https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz
+          echo 'a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496  helm.tar.gz' | sha256sum -c -
+          tar -xzf helm.tar.gz linux-amd64/helm
+          curl -fsSL -o kubectl https://dl.k8s.io/release/v1.35.8/bin/linux/amd64/kubectl
+          echo '874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf  kubectl' | sha256sum -c -
+          sudo install kind chainsaw kubectl linux-amd64/helm /usr/local/bin/
 
       - name: Create a bounded disposable Kind cluster
         id: cluster
@@ -140,13 +253,13 @@ jobs:
 
       - name: Run the native application core test
         id: native
-        # 2820s cold workload + 180s worker images; retain the existing 300s
-        # allowance for startup, receipt collection and namespace cleanup.
-        timeout-minutes: 55
+        # 1620s max shard workload + 180s worker images + 300s startup/receipt/cleanup reserve.
+        timeout-minutes: 35
         run: |
           python -m qualification.application.run_chainsaw --context kind-application-core \
             --image "$APPLICATION_IMAGE" --storage-class standard --output "$RUNNER_TEMP/application-evidence" \
-            --validation-intent "$VALIDATION_INTENT" --resource-profile "$RESOURCE_PROFILE"
+            --validation-intent "$VALIDATION_INTENT" --resource-profile "$RESOURCE_PROFILE" \
+            --shard "$APPLICATION_SHARD"
 
       - name: Remove only this job's disposable infrastructure
         id: cleanup
@@ -155,6 +268,93 @@ jobs:
         run: |
           if command -v kind >/dev/null; then kind delete cluster --name application-core; fi
           if docker container inspect application-registry >/dev/null 2>&1; then docker rm -f application-registry; fi
+
+      - name: Record shard runner observation
+        if: always()
+        timeout-minutes: 1
+        run: |
+          mkdir -p "$RUNNER_TEMP/application-evidence"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          data = {"ImageOS": os.environ.get("ImageOS"), "ImageVersion": os.environ.get("ImageVersion")}
+          (Path(os.environ["RUNNER_TEMP"]) / "application-evidence/runner.json").write_text(
+              json.dumps(data, sort_keys=True), encoding="utf-8"
+          )
+          PY
+
+      - name: Upload shard evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-evidence/
+          if-no-files-found: warn
+          retention-days: 1
+
+  converge:
+    if: always() && github.event_name != 'pull_request_target'
+    needs: [ci-checkpoint, build, shard]
+    name: Application Core (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      VALIDATION_INTENT: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'diagnostic' && 'diagnostic' || 'acceptance' }}
+      RESOURCE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.resource_profile || 'standard' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Validate the fixed resource profile before converging receipts
+        id: profile
+        run: |
+          python - <<'PY'
+          import os
+          from qualification.application.resource_profiles import select_profile
+          select_profile(os.environ['RESOURCE_PROFILE'], os.environ['VALIDATION_INTENT'])
+          PY
+
+      - name: Download candidate build identity
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: application-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-build
+
+      - name: Download core shard evidence
+        if: needs.build.result == 'success' && needs.shard.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: application-shard-core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-shards/core
+
+      - name: Download workflows shard evidence
+        if: needs.build.result == 'success' && needs.shard.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: application-shard-workflows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-shards/workflows
+
+      - name: Download rq2-workers shard evidence
+        if: needs.build.result == 'success' && needs.shard.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: application-shard-rq2-workers-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-shards/rq2-workers
+
+      - name: Converge and cross-verify shard receipts
+        id: converge
+        if: needs.build.result == 'success' && needs.shard.result == 'success'
+        timeout-minutes: 2
+        run: |
+          python -m qualification.application.converge \
+            --build-dir "$RUNNER_TEMP/application-build" \
+            --shards-dir "$RUNNER_TEMP/application-shards" \
+            --output "$RUNNER_TEMP/application-evidence"
 
       - name: Upload application receipts and build identity
         id: receipts
@@ -178,12 +378,10 @@ jobs:
         env:
           WITNESS_STEP_CHECKOUT: ${{ steps.checkout.outcome }}
           WITNESS_STEP_PROFILE: ${{ steps.profile.outcome }}
-          WITNESS_STEP_CI: ${{ steps.ci.outcome }}
-          WITNESS_STEP_TOOLS: ${{ steps.tools.outcome }}
-          WITNESS_STEP_BUILD: ${{ steps.build.outcome }}
-          WITNESS_STEP_CLUSTER: ${{ steps.cluster.outcome }}
-          WITNESS_STEP_NATIVE: ${{ steps.native.outcome }}
-          WITNESS_STEP_CLEANUP: ${{ steps.cleanup.outcome }}
+          WITNESS_STEP_CI: ${{ needs.ci-checkpoint.result }}
+          WITNESS_STEP_BUILD: ${{ needs.build.result }}
+          WITNESS_STEP_SHARDS: ${{ needs.shard.result }}
+          WITNESS_STEP_CONVERGE: ${{ steps.converge.outcome }}
           WITNESS_STEP_RECEIPTS: ${{ steps.receipts.outcome }}
           WITNESS_ARTIFACT_ID: ${{ steps.receipts.outputs.artifact-id }}
           WITNESS_ARTIFACT_DIGEST: ${{ steps.receipts.outputs.artifact-digest }}
