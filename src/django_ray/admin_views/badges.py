@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, cast
 from urllib.parse import quote, urlsplit
 
 from django.contrib import admin
+from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest
 from django.urls import reverse
@@ -17,6 +19,7 @@ from django.utils.html import format_html
 from django.utils.text import Truncator
 
 from django_ray.conf.settings import get_settings
+from django_ray.conf.targets import get_target_config
 from django_ray.execution_protocol import EXECUTION_PROTOCOL_VERSION
 from django_ray.models import RayTaskExecution, TaskState
 from django_ray.redaction import redact_text, safe_json_dumps
@@ -51,14 +54,14 @@ STATE_BADGE_SLUGS: dict[str, str] = {
 }
 
 
-def ray_dashboard_url() -> str | None:
-    """Return an explicitly configured browser-facing HTTP(S) base URL."""
+def _global_ray_dashboard_url() -> str | None:
+    """Return an explicitly configured legacy global HTTP(S) dashboard base URL."""
     from django.conf import settings
 
     value = getattr(settings, "RAY_DASHBOARD_URL", None)
     if value is None:
         configured = getattr(settings, "DJANGO_RAY", None)
-        if isinstance(configured, dict):
+        if isinstance(configured, Mapping):
             value = configured.get("RAY_DASHBOARD_URL")
     if not isinstance(value, str) or not value or any(char.isspace() for char in value):
         return None
@@ -79,6 +82,58 @@ def ray_dashboard_url() -> str | None:
     ):
         return None
     return value.rstrip("/")
+
+
+def resolve_ray_dashboard_target(target_key: str | None = None) -> tuple[str | None, str]:
+    """Resolve ``(dashboard_url, unavailable_message)`` for a named or legacy target.
+
+    Named targets read strictly from ``DJANGO_RAY["TARGETS"][target_key]["DASHBOARD_URL"]``
+    and never fall back to global ``RAY_DASHBOARD_URL`` so secondary, headless, or retired
+    clusters never render links pointing to another cluster's dashboard.
+    """
+    if target_key is None or target_key == "":
+        url = _global_ray_dashboard_url()
+        if url is None:
+            return None, DASHBOARD_NOT_CONFIGURED
+        return url, ""
+
+    from django.conf import settings
+
+    configured = getattr(settings, "DJANGO_RAY", None)
+    if not isinstance(configured, Mapping):
+        return (
+            None,
+            f"Dashboard unavailable: target '{target_key}' is not configured in TARGETS.",
+        )
+    try:
+        target = get_target_config(configured, target_key)
+    except ImproperlyConfigured:
+        return (
+            None,
+            f"Dashboard unavailable for target '{target_key}': TARGETS configuration is invalid.",
+        )
+    if target is None:
+        return (
+            None,
+            f"Dashboard unavailable: target '{target_key}' is not configured in TARGETS.",
+        )
+    if target.dashboard_url is None:
+        return (
+            None,
+            f"Dashboard unavailable for target '{target_key}': no DASHBOARD_URL configured.",
+        )
+    return target.dashboard_url, ""
+
+
+def ray_dashboard_url(target_key: str | None = None) -> str | None:
+    """Return an explicitly configured browser-facing HTTP(S) base URL."""
+    url, _ = resolve_ray_dashboard_target(target_key)
+    return url
+
+
+def _object_target_key(obj: Any) -> str | None:
+    raw = getattr(obj, "ray_target_key", None)
+    return raw if isinstance(raw, str) and raw else None
 
 
 def bounded_redacted_text(value: Any, *, max_chars: int = ADMIN_DIAGNOSTIC_MAX_CHARS) -> str:
@@ -191,21 +246,28 @@ def format_queue_display(obj: Any) -> str:
     )
 
 
-def format_ray_job_id_display(obj: Any) -> str:
-    """Display Ray Job ID with link to Ray Dashboard."""
+def format_ray_job_id_display(obj: Any, *, empty_label: str = "Not yet submitted") -> str:
+    """Display Ray Job ID with a target-aware link to Ray Dashboard."""
     ray_job_id = obj.ray_job_id
     if not ray_job_id:
-        return "Not yet submitted"
+        return empty_label
 
     job_id = str(ray_job_id)
-    dashboard_url = ray_dashboard_url()
+    target_key = _object_target_key(obj)
+    dashboard_url, unavailable_message = resolve_ray_dashboard_target(target_key)
     if dashboard_url is None:
-        return format_html("{} ({})", job_id, DASHBOARD_NOT_CONFIGURED)
+        if target_key is not None:
+            return format_html("{} [{}] ({})", job_id, target_key, unavailable_message)
+        return format_html("{} ({})", job_id, unavailable_message)
 
     # Old format: ray_core:pk
     if job_id.startswith("ray_core:"):
         return "N/A (legacy format)"
 
+    link_label = (
+        f"[Open in Dashboard ({target_key})]" if target_key is not None else "[Open in Dashboard]"
+    )
+
     # New format: job_id:task_id (e.g., "02000000:67a2e8cfa5...")
     if ":" in job_id and not job_id.startswith("raysubmit_"):
         parts = job_id.split(":", 1)
@@ -213,43 +275,52 @@ def format_ray_job_id_display(obj: Any) -> str:
         ray_task = parts[1]
         url = f"{dashboard_url}/#/jobs/{quote(ray_job, safe='')}/tasks/{quote(ray_task, safe='')}"
         return format_html(
-            'Job: {}, Task: {}... <a href="{}" target="_blank" '
-            'rel="noopener noreferrer">[Open in Dashboard]</a>',
+            'Job: {}, Task: {}... <a href="{}" target="_blank" rel="noopener noreferrer">{}</a>',
             ray_job,
             ray_task[:16],
             url,
+            link_label,
         )
 
     # Ray Job API format
     url = f"{dashboard_url}/#/jobs/{quote(job_id, safe='')}"
     return format_html(
-        '{} <a href="{}" target="_blank" rel="noopener noreferrer">[Open in Dashboard]</a>',
+        '{} <a href="{}" target="_blank" rel="noopener noreferrer">{}</a>',
         job_id,
         url,
+        link_label,
     )
 
 
 def format_ray_dashboard_link(obj: Any) -> str:
-    """Display link to Ray Dashboard for the job/task."""
+    """Display target-aware link to Ray Dashboard for the job/task."""
     ray_job_id = obj.ray_job_id
     if not ray_job_id:
         return "-"
 
     job_id = str(ray_job_id)
-
-    dashboard_url = ray_dashboard_url()
+    target_key = _object_target_key(obj)
+    dashboard_url, unavailable_message = resolve_ray_dashboard_target(target_key)
     if dashboard_url is None:
+        if target_key is not None:
+            return format_html(
+                '<span class="djray-muted-hint" title="{}">{} —</span>',
+                unavailable_message,
+                target_key,
+            )
         return format_html(
             '<span class="djray-muted-hint" title="{}">—</span>',
-            DASHBOARD_NOT_CONFIGURED,
+            unavailable_message,
         )
 
     # Old format: ray_core:pk - no useful link
     if job_id.startswith("ray_core:"):
         url = f"{dashboard_url}/#/jobs"
+        label = f"{target_key}: Jobs" if target_key is not None else "Jobs"
         return format_html(
-            '<a href="{}" target="_blank" rel="noopener noreferrer">Jobs</a>',
+            '<a href="{}" target="_blank" rel="noopener noreferrer">{}</a>',
             url,
+            label,
         )
 
     # New format: job_id:task_id (e.g., "02000000:67a2e8cfa5...")
@@ -258,17 +329,20 @@ def format_ray_dashboard_link(obj: Any) -> str:
         ray_job = parts[0]
         ray_task = parts[1]
         url = f"{dashboard_url}/#/jobs/{quote(ray_job, safe='')}/tasks/{quote(ray_task, safe='')}"
+        label = f"{target_key}: Task" if target_key is not None else "Task"
         return format_html(
-            '<a href="{}" target="_blank" rel="noopener noreferrer">Task</a>',
+            '<a href="{}" target="_blank" rel="noopener noreferrer">{}</a>',
             url,
+            label,
         )
 
     # Ray Job API - link to the job
     url = f"{dashboard_url}/#/jobs/{quote(job_id, safe='')}"
+    label = f"{target_key}: {job_id[:8]}..." if target_key is not None else f"{job_id[:8]}..."
     return format_html(
-        '<a href="{}" target="_blank" rel="noopener noreferrer">{}...</a>',
+        '<a href="{}" target="_blank" rel="noopener noreferrer">{}</a>',
         url,
-        job_id[:8],
+        label,
     )
 
 

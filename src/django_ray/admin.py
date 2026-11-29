@@ -345,6 +345,8 @@ class RayTaskExecutionAdmin(DjangoRayModelAdmin):
         "executor_django_ray_version_display",
         "protocol_compatible_worker_available_display",
         "ray_job_id_display",
+        "ray_target_pool",
+        "ray_target_key",
         "ray_target_address",
         "ray_address",
         "claimed_by_worker",
@@ -436,6 +438,8 @@ class RayTaskExecutionAdmin(DjangoRayModelAdmin):
             {
                 "fields": (
                     "ray_job_id_display",
+                    "ray_target_pool",
+                    "ray_target_key",
                     "ray_target_address",
                     "ray_address",
                     "claimed_by_worker",
@@ -930,6 +934,7 @@ class TaskAttemptAdmin(DjangoRayModelAdmin):
         "attempt_number",
         "execution_protocol_version",
         "state_display",
+        "ray_dashboard_link",
         "started_display",
         "finished_display",
     ]
@@ -939,10 +944,14 @@ class TaskAttemptAdmin(DjangoRayModelAdmin):
         "execution_link",
         "workflow_graph_link",
         "attempt_number",
+        "execution_generation",
         "execution_protocol_version",
         "managed_with_django_ray_version",
         "executor_django_ray_version",
         "state_display",
+        "ray_target_key",
+        "ray_job_id_display",
+        "ray_address",
         "started_at",
         "finished_at",
         "error_message_display",
@@ -1064,6 +1073,14 @@ class TaskAttemptAdmin(DjangoRayModelAdmin):
     @admin.display(description="Workflow graph")
     def workflow_graph_link(self, obj: TaskAttempt) -> str:
         return _badges.format_workflow_graph_link(self.admin_site, obj)
+
+    @admin.display(description="Ray Job ID")
+    def ray_job_id_display(self, obj: TaskAttempt) -> str:
+        return _badges.format_ray_job_id_display(obj, empty_label="-")
+
+    @admin.display(description="Ray")
+    def ray_dashboard_link(self, obj: TaskAttempt) -> str:
+        return _badges.format_ray_dashboard_link(obj)
 
     @admin.display(description="Error")
     def error_message_display(self, obj: TaskAttempt) -> str:
