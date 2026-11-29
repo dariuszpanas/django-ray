@@ -954,8 +954,9 @@ or admit workloads near the larger storage-protocol ceilings.
 ADR-0005's general composite preparation path
 (`prepare_workflow_progress_initial_publication()`,
 `PreparedWorkflowProgressCompositeTopology`,
-`PreparedWorkflowProgressInitialPublication`, and capability-verified
-`persist_workflow_progress_publication()`) externalizes exact node/edge identity,
+`PreparedWorkflowProgressInitialPublication`,
+`stage_workflow_progress_initial_publication()`, and capability-verified
+`persist_workflow_progress_publication(..., prepared_initial_publication=...)`) externalizes exact node/edge identity,
 duplicate, reference, selection, and initial node-detail state into one private
 bounded SQLite workspace without materializing unbounded Python `observed_node_ids`
 (legacy `prepare_workflow_progress_topology()` caps detached `observed_node_ids` at

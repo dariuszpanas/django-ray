@@ -1005,6 +1005,8 @@ def _assign_workflow_progress_summary_locked(
     execution: RayTaskExecution,
     identity: WorkflowRunIdentity,
     serialized_summary: str,
+    *,
+    using: str | None = None,
 ) -> bool:
     """Assign a validated summary to an already locked exact-run row.
 
@@ -1040,11 +1042,12 @@ def _assign_workflow_progress_summary_locked(
         )
     _validate_summary_plan_binding(execution, summary)
 
+    target_using = using or execution._state.db or "default"
     activity_at = timezone.now()
     previous_serialized = execution.workflow_progress_summary_json
     if previous_serialized == serialized_summary:
         execution.last_heartbeat_at = activity_at
-        execution.save(update_fields=["last_heartbeat_at"])
+        execution.save(using=target_using, update_fields=["last_heartbeat_at"])
         return True
     if previous_serialized is not None:
         try:
@@ -1067,7 +1070,10 @@ def _assign_workflow_progress_summary_locked(
 
     execution.workflow_progress_summary_json = serialized_summary
     execution.last_heartbeat_at = activity_at
-    execution.save(update_fields=["workflow_progress_summary_json", "last_heartbeat_at"])
+    execution.save(
+        using=target_using,
+        update_fields=["workflow_progress_summary_json", "last_heartbeat_at"],
+    )
     return True
 
 

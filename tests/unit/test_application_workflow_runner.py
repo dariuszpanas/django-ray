@@ -30,6 +30,11 @@ def fixture_runner(monkeypatch, tmp_path):
     execute = Mock(return_value=[{"state": "observed"}])
     monkeypatch.setattr(runner, "execute_case", execute)
     monkeypatch.setattr(runner, "verify_deployed_pressure", lambda: {"actors_removed": True})
+    monkeypatch.setattr(
+        runner,
+        "verify_deployed_composite_publication",
+        lambda: {"cleanup_verified": True},
+    )
     receipt = tmp_path / "receipt.json"
     args = ["--token-file", str(tmp_path / "token"), "--receipt", str(receipt)]
     return args, receipt, execute
@@ -44,6 +49,7 @@ def test_success_records_all_serial_cases_without_claiming_complete_gate(fixture
     assert value["complete_workflow_gate"] is False
     assert value["publisher"] == "default_terminal"
     assert value["collector_pressure"] == {"actors_removed": True}
+    assert value["composite_publication"] == {"cleanup_verified": True}
     assert value["http_transport_recoveries"] == {
         "remote_disconnected": 0,
         "connection_reset": 0,
@@ -133,6 +139,27 @@ def test_pressure_failure_prevents_passing_receipt(fixture_runner, monkeypatch, 
     assert "private fixture data" not in output
     result = json.loads(output)
     assert result["failed_stage"] == "collector-pressure"
+    assert "collector_pressure" not in result
+    assert "composite_publication" not in result
+    assert "observations" not in result
+
+
+def test_composite_publication_failure_prevents_passing_receipt(
+    fixture_runner, monkeypatch, capsys
+):
+    args, receipt, _execute = fixture_runner
+    monkeypatch.setattr(
+        runner,
+        "verify_deployed_composite_publication",
+        Mock(side_effect=ValueError("private composite fixture data")),
+    )
+    assert runner.main(args) == 1
+    assert not receipt.exists()
+    output = capsys.readouterr().out
+    assert "private composite fixture data" not in output
+    result = json.loads(output)
+    assert result["failed_stage"] == "composite-publication"
+    assert "composite_publication" not in result
     assert "collector_pressure" not in result
     assert "observations" not in result
 

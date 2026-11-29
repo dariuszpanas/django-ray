@@ -458,7 +458,8 @@ initial-detail preparation.
 [ADR-0005](https://github.com/dariuszpanas/django-ray/blob/main/adrs/adr-0005-bounded-workflow-preparation.md)
 uses a package-owned, private SQLite workspace (`prepare_workflow_progress_initial_publication()`,
 `PreparedWorkflowProgressCompositeTopology`, `PreparedWorkflowProgressInitialPublication`,
-and capability-verified `persist_workflow_progress_publication()`) for exact one-shot
+`stage_workflow_progress_initial_publication()`, and capability-verified
+`persist_workflow_progress_publication(..., prepared_initial_publication=...)`) for exact one-shot
 node/edge duplicate and reference validation, canonical topology and initial-detail
 selection, and cleanup before capability issuance without materializing unbounded
 Python `observed_node_ids` (legacy `prepare_workflow_progress_topology()` caps detached
