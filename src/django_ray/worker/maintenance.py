@@ -48,10 +48,15 @@ from django_ray.worker import (
     BUILTIN_DATETIME,
     DEFAULT_MARK_TASK_LOST,
     DEFERRED_MAINTENANCE_SCAN_FIELDS,
+    can_prefetch_maintenance_page,
     command_dep,
     lease_model,
+    prefetch_maintenance_page,
     task_model,
 )
+
+_can_prefetch_maintenance_page = can_prefetch_maintenance_page
+_prefetch_maintenance_page = prefetch_maintenance_page
 
 
 def defer_maintenance_scan_fields(queryset: Any) -> Any:
@@ -116,50 +121,6 @@ def _apply_contract_timeout_if_unset(task: Any) -> None:
     contract = resolve_task_contract(task)
     if contract is not None and contract.timeout_seconds is not None:
         task.timeout_seconds = contract.timeout_seconds
-
-
-def _can_prefetch_maintenance_page(command: Any) -> bool:
-    """Use batched page prefetch only when ``_maintenance_snapshot`` is unpatched."""
-    bound = getattr(command, "_maintenance_snapshot", None)
-    default = getattr(type(command), "_maintenance_snapshot", None)
-    return bound is not None and getattr(bound, "__func__", None) is default
-
-
-def _prefetch_maintenance_page(
-    command: Any,
-    kind: str,
-    queryset: Any,
-    candidates: Sequence[MaintenanceCandidate],
-    active_worker_ids: set[str],
-) -> dict[int, Any] | None:
-    """Fetch one bounded page of maintenance candidates in a single ``IN`` query."""
-    if not _can_prefetch_maintenance_page(command):
-        return None
-    eligible_pks = [
-        candidate.pk
-        for candidate in candidates
-        if candidate.usable
-        and not (
-            (
-                kind == "orphan"
-                and (candidate.owner == command.worker_id or candidate.owner in active_worker_ids)
-            )
-            or (
-                kind != "orphan"
-                and candidate.owner != command.worker_id
-                and candidate.owner in active_worker_ids
-            )
-        )
-    ]
-    if len(eligible_pks) <= 1:
-        return None
-    selected = command._defer_maintenance_scan_fields(queryset.filter(pk__in=eligible_pks))
-    if kind == "running":
-        selected = selected.defer("completion_data")
-    try:
-        return {int(row.pk): row for row in selected}
-    except Exception:
-        return None
 
 
 def _candidate_matches_snapshot(task: Any, candidate: MaintenanceCandidate) -> bool:

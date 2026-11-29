@@ -90,6 +90,18 @@ DEFERRED_MAINTENANCE_SCAN_FIELDS: tuple[str, ...] = (
     "workflow_progress_summary_json",
 )
 
+# Large payload columns unconditionally reset to ``None`` during task claiming
+# before save/bulk_update, start signals, or task dispatch.
+CLAIM_DEFERRED_FIELDS: tuple[str, ...] = (
+    "error_message",
+    "error_traceback",
+    "cancellation_error",
+    "completion_data",
+    "progress_data",
+    "workflow_progress_summary_json",
+    "workflow_plan_selection",
+)
+
 
 class WorkerIdReservedByTaskError(Exception):
     """Signal that a retained in-flight task still owns a worker ID."""
@@ -276,8 +288,126 @@ def fenced_external_result_persistence(
         yield restore_error
 
 
+def can_prefetch_maintenance_page(command: Any) -> bool:
+    """Use batched page prefetch only when ``_maintenance_snapshot`` is unpatched."""
+    bound = getattr(command, "_maintenance_snapshot", None)
+    default = getattr(type(command), "_maintenance_snapshot", None)
+    return bound is not None and getattr(bound, "__func__", None) is default
+
+
+def prefetch_maintenance_page(
+    command: Any,
+    kind: str,
+    queryset: Any,
+    candidates: Sequence[Any],
+    active_worker_ids: set[str],
+) -> dict[int, Any] | None:
+    """Fetch one bounded page of maintenance candidates in a single ``IN`` query."""
+    if not can_prefetch_maintenance_page(command):
+        return None
+    eligible_pks = [
+        candidate.pk
+        for candidate in candidates
+        if candidate.usable
+        and not (
+            (
+                kind == "orphan"
+                and (candidate.owner == command.worker_id or candidate.owner in active_worker_ids)
+            )
+            or (
+                kind != "orphan"
+                and candidate.owner != command.worker_id
+                and candidate.owner in active_worker_ids
+            )
+        )
+    ]
+    if len(eligible_pks) <= 1:
+        return None
+    selected = command._defer_maintenance_scan_fields(queryset.filter(pk__in=eligible_pks))
+    if kind == "running":
+        selected = selected.defer("completion_data")
+    try:
+        return {int(row.pk): row for row in selected}
+    except Exception:
+        return None
+
+
+def _can_use_deferred_task_lookup(task_cls: Any) -> bool:
+    """Return True when ``task_cls.objects`` is an unpatched Django manager."""
+    from django.db.models.manager import BaseManager
+
+    manager = getattr(task_cls, "objects", None)
+    if not isinstance(manager, BaseManager):
+        return False
+    manager_dict = getattr(manager, "__dict__", {})
+    manager_type = type(manager)
+    for attr in ("get", "filter", "all"):
+        cls_attr = getattr(manager_type, attr, None)
+        if not callable(cls_attr) or not getattr(cls_attr, "__module__", "").startswith(
+            "django.db.models"
+        ):
+            return False
+        if attr in manager_dict:
+            bound = manager_dict[attr]
+            if getattr(bound, "__func__", None) is not cls_attr or (
+                getattr(bound, "__self__", None) is not manager
+            ):
+                return False
+    return True
+
+
+def get_task_deferred(command: Any, task_cls: Any, task_pk: int) -> Any:
+    """Fetch one task by PK while deferring heavy maintenance payload fields.
+
+    Falls back to ``task_cls.objects.get(pk=task_pk)`` when the manager or its
+    ``get`` method is patched or mocked in unit tests.
+    """
+    from django.db.models import QuerySet
+
+    if _can_use_deferred_task_lookup(task_cls):
+        base = task_cls.objects.all()
+        if isinstance(base, QuerySet):
+            defer_fn = getattr(command, "_defer_maintenance_scan_fields", None)
+            selected = (
+                defer_fn(base)
+                if callable(defer_fn)
+                else base.defer(*DEFERRED_MAINTENANCE_SCAN_FIELDS)
+            )
+            return selected.get(pk=task_pk)
+    return task_cls.objects.get(pk=task_pk)
+
+
+def prefetch_tasks_deferred(
+    command: Any,
+    task_cls: Any,
+    task_pks: Sequence[int],
+) -> dict[int, Any] | None:
+    """Fetch multiple tasks by PK in one deferred ``IN`` query.
+
+    Returns ``None`` for empty/single-item inputs, patched/mock managers, or
+    transient query errors so callers fall back cleanly to single-row lookups.
+    """
+    unique_pks = list(dict.fromkeys(task_pks))
+    if len(unique_pks) <= 1 or not _can_use_deferred_task_lookup(task_cls):
+        return None
+    from django.db.models import QuerySet
+
+    try:
+        base = task_cls.objects.filter(pk__in=unique_pks)
+        if not isinstance(base, QuerySet):
+            return None
+        defer_fn = getattr(command, "_defer_maintenance_scan_fields", None)
+        selected = (
+            defer_fn(base) if callable(defer_fn) else base.defer(*DEFERRED_MAINTENANCE_SCAN_FIELDS)
+        )
+        return {int(row.pk): row for row in selected}
+    except Exception:
+        return None
+
+
 __all__ = [
     "BUILTIN_DATETIME",
+    "CLAIM_DEFERRED_FIELDS",
     "CLAIM_UPDATE_FIELDS",
     "DB_BACKOFF_INITIAL_SECONDS",
     "DB_BACKOFF_MAX_SECONDS",
@@ -298,11 +428,15 @@ __all__ = [
     "WORKER_ID_ALLOCATION_ATTEMPTS",
     "WorkerIdReservedByTaskError",
     "active_queue_task_counts",
+    "can_prefetch_maintenance_page",
     "close_old_db_connections",
     "command_dep",
     "fenced_external_result_persistence",
+    "get_task_deferred",
     "in_flight_task_count",
     "is_transient_db_error",
     "lease_model",
+    "prefetch_maintenance_page",
+    "prefetch_tasks_deferred",
     "task_model",
 ]

@@ -32,6 +32,7 @@ from django_ray.management.diagnostics import render_console_diagnostic
 from django_ray.models import RayTaskExecution, TaskState, TaskWorkerLease
 from django_ray.runner.leasing import WorkerLeaseIdentity, get_heartbeat_interval
 from django_ray.runner.polling import AdaptivePollingPolicy
+from django_ray.worker import CLAIM_DEFERRED_FIELDS
 
 _PROTOCOL_PREDICATE_EVIDENCE_SCHEMA_VERSION = 1
 _PROTOCOL_PREDICATE_METHOD = "paired_counterbalanced_production_claim"
@@ -834,6 +835,7 @@ class Command(BaseCommand):
         return (
             tasks.filter(Q(run_after__isnull=True) | Q(run_after__lte=claim_now))
             .filter(Q(queue_deadline_at__isnull=True) | Q(queue_deadline_at__gt=claim_now))
+            .defer(*CLAIM_DEFERRED_FIELDS)
             .order_by("-priority", "created_at", "pk")[:query_limit]
         )
 

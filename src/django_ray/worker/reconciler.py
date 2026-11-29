@@ -65,7 +65,10 @@ from django_ray.worker import (
     close_old_db_connections,
     command_dep,
     fenced_external_result_persistence,
+    get_task_deferred,
     is_transient_db_error,
+    prefetch_maintenance_page,
+    prefetch_tasks_deferred,
     task_model,
 )
 
@@ -310,11 +313,20 @@ def terminalize_lost_ray_core_handles(
     task_cls = task_model(command)
     count = 0
     current_handles = {handle.task_pk: handle for handle in runner.pending_task_handles}
-    for handle in handles:
-        if current_handles.get(handle.task_pk) is not handle:
-            continue
+    eligible_handles = [
+        handle for handle in handles if current_handles.get(handle.task_pk) is handle
+    ]
+    prefetched = prefetch_tasks_deferred(
+        command, task_cls, [handle.task_pk for handle in eligible_handles]
+    )
+    for handle in eligible_handles:
         try:
-            task = task_cls.objects.get(pk=handle.task_pk)
+            if prefetched is not None:
+                task = prefetched.get(int(handle.task_pk))
+                if task is None:
+                    raise task_cls.DoesNotExist()
+            else:
+                task = get_task_deferred(command, task_cls, handle.task_pk)
         except task_cls.DoesNotExist:
             runner.retire_pending_handle(handle)
             continue
@@ -417,6 +429,13 @@ def finalize_ray_core_cancellation(
         )
 
 
+def _can_prefetch_ray_core_completions(command: Any) -> bool:
+    """Use batched completion prefetch only when ``_apply_ray_core_completion`` is unpatched."""
+    bound = getattr(command, "_apply_ray_core_completion", None)
+    default = getattr(type(command), "_apply_ray_core_completion", None)
+    return bound is not None and getattr(bound, "__func__", None) is default
+
+
 def apply_ray_core_completion(command: Any, completion: Any) -> bool:
     """Persist one Ray Core completion and return whether it may be acknowledged."""
     task_cls = task_model(command)
@@ -424,7 +443,13 @@ def apply_ray_core_completion(command: Any, completion: Any) -> bool:
     attempt_number = completion.attempt_number
     execution_generation = completion.execution_generation
     try:
-        task = task_cls.objects.get(pk=task_pk)
+        completion_batch = getattr(command, "_ray_core_completion_batch", None)
+        if completion_batch is not None:
+            task = completion_batch.get(int(task_pk))
+            if task is None:
+                raise task_cls.DoesNotExist()
+        else:
+            task = get_task_deferred(command, task_cls, task_pk)
 
         if (
             task.attempt_number != attempt_number
@@ -760,20 +785,33 @@ def poll_ray_core_tasks(command: Any) -> int:
     if not completed:
         return retired_count
 
+    task_cls = task_model(command)
+    completed_pks = [int(completion.task_pk) for completion in completed]
+    prefetched_completions = (
+        prefetch_tasks_deferred(command, task_cls, completed_pks)
+        if _can_prefetch_ray_core_completions(command)
+        and len(set(completed_pks)) == len(completed_pks)
+        else None
+    )
+    previous_batch = getattr(command, "_ray_core_completion_batch", None)
+    command._ray_core_completion_batch = prefetched_completions
     processed_count = 0
-    for completion in completed:
-        acknowledged = command._apply_ray_core_completion(completion)
-        if acknowledged:
-            processed_count += 1
-            if use_peek_ack:
-                key = (
-                    completion.task_pk,
-                    completion.attempt_number,
-                    completion.execution_generation,
-                )
-                matched_handle = handles_by_key.get(key)
-                if matched_handle is not None:
-                    acknowledge_completed(matched_handle)
+    try:
+        for completion in completed:
+            acknowledged = command._apply_ray_core_completion(completion)
+            if acknowledged:
+                processed_count += 1
+                if use_peek_ack:
+                    key = (
+                        completion.task_pk,
+                        completion.attempt_number,
+                        completion.execution_generation,
+                    )
+                    matched_handle = handles_by_key.get(key)
+                    if matched_handle is not None:
+                        acknowledge_completed(matched_handle)
+    finally:
+        command._ray_core_completion_batch = previous_batch
 
     command._last_partitioned_handles = (
         runner.pending_task_handles if runner.pending_count > 0 else ()
@@ -1780,47 +1818,55 @@ def reconcile_tasks(command: Any, queues: Sequence[str] | None = None) -> int:
             "orphan", orphaned_tasks, queues, supported_protocols
         )
         active_worker_ids = command._maintenance_active_workers(candidates)
-        for candidate in candidates:
-            if command.shutdown_requested:
-                break
-            if candidate.owner == command.worker_id or candidate.owner in active_worker_ids:
-                command._maintenance_scans["orphan"].advance(candidate)
-                continue
-            task = command._maintenance_snapshot("orphan", orphaned_tasks, candidate)
-            if task is None:
-                continue
-            task_worker_id = str(task.claimed_by_worker) if task.claimed_by_worker else None
-            if task_worker_id == command.worker_id:
-                continue
-            if task_worker_id and task_worker_id in active_worker_ids:
-                continue
-
-            try:
-                if runner is None:
-                    runner = RayJobRunner()
-                if task.pk not in command.active_tasks and task.pk not in original_active_page:
-                    new_orphan_task_ids.add(task.pk)
-                if not command._adopt_orphaned_ray_job_task(task, now=dt.now(UTC)):
+        prefetched_orphans = prefetch_maintenance_page(
+            command, "orphan", orphaned_tasks, candidates, active_worker_ids
+        )
+        previous_batch = getattr(command, "_maintenance_snapshot_batch", None)
+        command._maintenance_snapshot_batch = ("orphan", prefetched_orphans)
+        try:
+            for candidate in candidates:
+                if command.shutdown_requested:
+                    break
+                if candidate.owner == command.worker_id or candidate.owner in active_worker_ids:
+                    command._maintenance_scans["orphan"].advance(candidate)
                     continue
-                command.stdout.write(
-                    command.style.NOTICE(
-                        f"\nAdopted orphaned Ray job task {task.pk} for continued monitoring"
+                task = command._maintenance_snapshot("orphan", orphaned_tasks, candidate)
+                if task is None:
+                    continue
+                task_worker_id = str(task.claimed_by_worker) if task.claimed_by_worker else None
+                if task_worker_id == command.worker_id:
+                    continue
+                if task_worker_id and task_worker_id in active_worker_ids:
+                    continue
+
+                try:
+                    if runner is None:
+                        runner = RayJobRunner()
+                    if task.pk not in command.active_tasks and task.pk not in original_active_page:
+                        new_orphan_task_ids.add(task.pk)
+                    if not command._adopt_orphaned_ray_job_task(task, now=dt.now(UTC)):
+                        continue
+                    command.stdout.write(
+                        command.style.NOTICE(
+                            f"\nAdopted orphaned Ray job task {task.pk} for continued monitoring"
+                        )
                     )
-                )
-                command._reconcile_ray_job_task(
-                    task,
-                    runner,
-                    ray_job_id=str(task.ray_job_id or ""),
-                    completed_tasks=completed_tasks,
-                    orphaned=True,
-                )
-            except Exception as e:
-                diagnostic = render_console_diagnostic(e)
-                command.stdout.write(
-                    command.style.ERROR(
-                        f"\nError reconciling orphaned task {task.pk}: {diagnostic}"
+                    command._reconcile_ray_job_task(
+                        task,
+                        runner,
+                        ray_job_id=str(task.ray_job_id or ""),
+                        completed_tasks=completed_tasks,
+                        orphaned=True,
                     )
-                )
+                except Exception as e:
+                    diagnostic = render_console_diagnostic(e)
+                    command.stdout.write(
+                        command.style.ERROR(
+                            f"\nError reconciling orphaned task {task.pk}: {diagnostic}"
+                        )
+                    )
+        finally:
+            command._maintenance_snapshot_batch = previous_batch
     finally:
         command._pending_ray_job_heartbeats = previous_heartbeats
         if pending_heartbeats:
