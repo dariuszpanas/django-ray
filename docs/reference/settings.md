@@ -285,6 +285,47 @@ placement constraints. An environment revision does not cover scheduling.
 }
 ```
 
+### TARGETS
+
+- **Type**: `dict[str, dict]`
+- **Default**: `{}`
+
+Named Ray target definitions for multi-cluster environments. Each key must match
+`^[a-z0-9][a-z0-9_.-]{0,63}$` and map to a dictionary with:
+
+- `RAY_ADDRESS` (required): Ray cluster or Jobs HTTP(S) URI (`"auto"`, `host:port`,
+  `ray://...`, `http://...`, or `https://...`).
+- `DASHBOARD_URL` (optional): External HTTP(S) Ray Dashboard base URL, or `None` for
+  headless clusters.
+- `STATE_API_ADDRESS` (optional): Explicit HTTP(S) Ray State/Log API base URL.
+- `HEADERS` (optional): Runtime-only mapping of HTTP headers (such as per-cluster bearer
+  tokens) sent exclusively to that target. Credentials are never persisted to the database
+  and are omitted from `repr()` output.
+- `TLS_VERIFY` (optional, default `True`): `True`, `False`, or a CA certificate bundle
+  path. Setting `TLS_VERIFY=False` emits Django system check warning `django_ray.W004`.
+- `WEIGHT` (optional, default `1`): Integer target weight in `1..10000`.
+- `PRIORITY` (optional, default `0`): Integer target priority in `-100..100`.
+- `STATE` (optional, default `"active"`): Target lifecycle state (`"active"` or
+  `"draining"`).
+
+Every configured `RAY_ADDRESS` and `STATE_API_ADDRESS` in `TARGETS` is automatically
+registered in the trusted Ray address allowlist, and named targets use isolated HTTP
+client pools and headers so ambient Ray tokens cannot bleed across clusters.
+
+```python
+"TARGETS": {
+    "gpu-a": {
+        "RAY_ADDRESS": "https://ray-gpu-a.internal:8265",
+        "DASHBOARD_URL": "https://ray-gpu-a.internal:8265",
+        "HEADERS": {"Authorization": f"Bearer {os.environ['RAY_GPU_A_TOKEN']}"},
+        "TLS_VERIFY": "/etc/ssl/certs/ray-gpu-a-ca.pem",
+        "WEIGHT": 2,
+        "PRIORITY": 0,
+        "STATE": "active",
+    },
+}
+```
+
 ### ALLOWED_RAY_ADDRESSES
 
 - **Type**: `list[str] | tuple[str, ...] | None`

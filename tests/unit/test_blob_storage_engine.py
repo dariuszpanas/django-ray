@@ -697,7 +697,13 @@ class TestClientPoolingAndRayJobContracts:
                 closed = True
 
         fake_client = SimpleNamespace(_session=FakeSession())
-        ray_job_module._JOB_CLIENT_POOL[("http://trusted-ray:8265", ())] = fake_client
+        pool_key = ray_job_module._job_client_pool_key(
+            "http://trusted-ray:8265",
+            isolated=False,
+            header_fp=(),
+            verify_fp=("bool", True),
+        )
+        ray_job_module._JOB_CLIENT_POOL[pool_key] = fake_client
 
         # Untrusted address must still be rejected even when pool is populated.
         with pytest.raises(UntrustedRayAddressError):

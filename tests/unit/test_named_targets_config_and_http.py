@@ -284,8 +284,13 @@ def test_trusted_ray_addresses_include_named_targets(settings: Any) -> None:
         },
     }
     trusted = get_trusted_ray_addresses()
-    assert "https://ray-eu.internal:8265" in trusted
-    assert "https://state-eu.internal:8265" in trusted
+    expected_addresses = {
+        "http://primary:8265",
+        "https://ray-eu.internal:8265",
+        "https://state-eu.internal:8265",
+    }
+    assert isinstance(trusted, frozenset)
+    assert expected_addresses.issubset(trusted)
     assert validate_trusted_ray_address("https://ray-eu.internal:8265") == (
         "https://ray-eu.internal:8265"
     )
@@ -646,3 +651,100 @@ def test_logs_resolve_http_policy_via_resolved_endpoint_when_ray_address_is_gcs(
     assert logs == {"out": "ok\n", "err": "ok\n"}
     assert captured[0]["headers"] == {"Authorization": "Bearer resolved-secret"}
     assert captured[0]["verify"] is False
+
+
+def test_job_client_pool_separates_ambient_and_isolated_clients_under_token_auth(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Any,
+) -> None:
+    """Ambient legacy clients and empty-header named targets never share a pool entry."""
+    import ray
+    import ray._raylet as raylet
+    from ray.dashboard import utils as dashboard_utils
+    from ray.dashboard.modules import dashboard_sdk
+
+    from django_ray.runner import ray_job as ray_job_module
+
+    clear_job_client_cache()
+    settings.DJANGO_RAY = {
+        "RUNNER": "ray_job",
+        "RAY_ADDRESS": "http://127.0.0.1:8265",
+        "TARGETS": {
+            "local-isolated": {
+                "RAY_ADDRESS": "127.0.0.1:6379",
+            }
+        },
+    }
+
+    class _FakeTokenLoader:
+        @classmethod
+        def instance(cls) -> _FakeTokenLoader:
+            return cls()
+
+        def get_token_for_http_header(self) -> dict[str, str]:
+            return {"Authorization": "Bearer ambient-cluster-token"}
+
+    class _FakeVersionResponse:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "version": ray.__version__,
+                "ray_version": ray.__version__,
+                "ray_commit": "test",
+            }
+
+    version_headers: list[dict[str, str]] = []
+
+    def _fake_request(method: str, url: str, **kwargs: Any) -> _FakeVersionResponse:
+        version_headers.append(dict(kwargs.get("headers") or {}))
+        return _FakeVersionResponse()
+
+    monkeypatch.setattr(
+        "ray._private.authentication.http_token_authentication.auth_utils.is_token_auth_enabled",
+        lambda: True,
+    )
+    monkeypatch.setattr(raylet, "AuthenticationTokenLoader", _FakeTokenLoader)
+    monkeypatch.setattr(
+        dashboard_utils,
+        "ray_address_to_api_server_url",
+        lambda _addr: "http://127.0.0.1:8265",
+    )
+    monkeypatch.setattr(dashboard_sdk.requests, "request", _fake_request)
+
+    try:
+        assert ray_job_module._client_auth_header_fingerprint(dashboard_sdk) == (
+            ("authorization", "Bearer ambient-cluster-token"),
+        )
+
+        # Legacy unnamed client loads the ambient token and caches under ambient mode.
+        legacy_client = _address_pinned_job_client("http://127.0.0.1:8265")
+        legacy_client_cached = _address_pinned_job_client("http://127.0.0.1:8265")
+        assert legacy_client is legacy_client_cached
+        assert legacy_client._headers == {"Authorization": "Bearer ambient-cluster-token"}
+
+        # Named target resolving to the same HTTP endpoint with empty HEADERS must not
+        # reuse the ambient-auth client or send the ambient token.
+        isolated_client = _address_pinned_job_client(
+            "127.0.0.1:6379",
+            target_key="local-isolated",
+        )
+        isolated_client_cached = _address_pinned_job_client(
+            "127.0.0.1:6379",
+            target_key="local-isolated",
+        )
+        assert isolated_client is isolated_client_cached
+        assert isolated_client is not legacy_client
+        assert isolated_client._headers == {}
+        assert version_headers == [
+            {"Authorization": "Bearer ambient-cluster-token"},
+            {},
+        ]
+        assert len(ray_job_module._JOB_CLIENT_POOL) == 2
+        assert {key[1] for key in ray_job_module._JOB_CLIENT_POOL} == {"ambient", "isolated"}
+    finally:
+        clear_job_client_cache()
