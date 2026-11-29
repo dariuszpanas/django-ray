@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,6 +17,8 @@ from django_ray.workflow.progress.limits import (
 )
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from django_ray.execution_codec import ExecutionIdentity
 
 WORKFLOW_PROGRESS_SCHEMA_VERSION = 2
@@ -38,6 +41,11 @@ class DurableTaskContext:
     task_id: str | None = None
     execution_protocol_version: int | None = None
     strict_execution_request: bool = False
+    read_only_replay: bool = False
+    queue_name: str | None = None
+    priority: int | None = None
+    run_after: datetime | None = None
+    backend_alias: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,7 +64,11 @@ class WorkflowRunIdentity:
         Fresh durable ownership is allocated by ``allocate_workflow_run()``. A value
         returned here cannot bootstrap ownership through the reclaim-only claim API.
         """
-        if task_context.attempt_number is None or task_context.execution_generation is None:
+        if (
+            task_context.read_only_replay
+            or task_context.attempt_number is None
+            or task_context.execution_generation is None
+        ):
             return None
         return cls(
             task_execution_pk=task_context.task_pk,
@@ -238,6 +250,11 @@ def durable_task_execution(
     ray_job_driver: bool = False,
     compiled_graph_submission_transport: str | None = None,
     strict_execution_request: bool = False,
+    read_only_replay: bool = False,
+    queue_name: str | None = None,
+    priority: int | None = None,
+    run_after: datetime | None = None,
+    backend_alias: str | None = None,
 ) -> Generator[None, None, None]:
     """Expose a durable task identity to nested workflow coordination."""
     token = _current_task.set(
@@ -257,6 +274,11 @@ def durable_task_execution(
             ray_job_driver=ray_job_driver,
             compiled_graph_submission_transport=compiled_graph_submission_transport,
             strict_execution_request=strict_execution_request,
+            read_only_replay=read_only_replay,
+            queue_name=queue_name,
+            priority=priority,
+            run_after=run_after,
+            backend_alias=backend_alias,
         )
     )
     try:
@@ -347,8 +369,16 @@ def report_workflow_progress(
         raise AssertionError("a workflow progress actor requires a complete run identity")
     if context.producer is None:
         return False
+    if isinstance(total, bool) or not isinstance(total, (int, float)) or not math.isfinite(total):
+        raise ValueError("total must be a finite number")
     if total <= 0:
         raise ValueError("total must be greater than zero")
+    if (
+        isinstance(current, bool)
+        or not isinstance(current, (int, float))
+        or not math.isfinite(current)
+    ):
+        raise ValueError("current must be a finite number")
     if current < 0 or current > total:
         raise ValueError("current must be between zero and total")
     return context.producer.offer(
