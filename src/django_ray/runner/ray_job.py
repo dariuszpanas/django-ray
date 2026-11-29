@@ -16,7 +16,9 @@ from django.core.exceptions import ImproperlyConfigured
 
 from django_ray.conf.settings import get_settings
 from django_ray.conf.targets import (
+    decode_target_pool,
     iter_target_trusted_addresses,
+    parse_targets_config,
     resolve_target_http_policy,
 )
 from django_ray.execution_codec import (
@@ -730,17 +732,51 @@ class RayJobRunner(BaseRunner):
             ) from error
         return f"{STRICT_RAY_JOB_REQUEST_REFERENCE_SUBMISSION_ID_PREFIX}{digest}"
 
-    def submission_handle(self, task_execution: RayTaskExecution) -> SubmissionHandle:
-        """Build the exact handle that :meth:`submit` will give to Ray."""
+    def _resolve_target_for_execution(
+        self,
+        task_execution: RayTaskExecution,
+    ) -> tuple[str, str | None]:
+        """Resolve ``(ray_address, ray_target_key)`` without bypassing ``ray_target_pool``."""
+        raw_pool = getattr(task_execution, "ray_target_pool", None)
+        existing_address = getattr(task_execution, "ray_address", None)
+        existing_target_key = getattr(task_execution, "ray_target_key", None)
+        if raw_pool:
+            if existing_address:
+                return (
+                    str(existing_address),
+                    str(existing_target_key) if existing_target_key is not None else None,
+                )
+            try:
+                pool_keys = decode_target_pool(raw_pool)
+                configured_targets = parse_targets_config(get_settings())
+            except (ImproperlyConfigured, ValueError) as error:
+                raise RayJobRequestPreparationError(
+                    RayJobRequestPreparationRejection.CONFIGURATION
+                ) from error
+            for key in pool_keys:
+                target = configured_targets.get(key)
+                if target is not None and target.state == "active":
+                    return (target.ray_address, target.key)
+            raise RayJobRequestPreparationError(RayJobRequestPreparationRejection.CONFIGURATION)
+
         ray_address = (
             getattr(task_execution, "ray_target_address", None)
-            or getattr(task_execution, "ray_address", None)
+            or existing_address
             or self.ray_address
         )
+        return (
+            ray_address,
+            str(existing_target_key) if existing_target_key is not None else None,
+        )
+
+    def submission_handle(self, task_execution: RayTaskExecution) -> SubmissionHandle:
+        """Build the exact handle that :meth:`submit` will give to Ray."""
+        ray_address, target_key = self._resolve_target_for_execution(task_execution)
         return SubmissionHandle(
             ray_job_id=self.submission_id(task_execution),
             ray_address=ray_address,
             submitted_at=datetime.now(UTC),
+            ray_target_key=target_key,
         )
 
     def _reserve_public_submission(
@@ -777,11 +813,44 @@ class RayJobRunner(BaseRunner):
                 .filter(pk=task_execution.pk)
                 .first()
             )
-            selected_address = (
-                getattr(current, "ray_target_address", None)
-                or getattr(current, "ray_address", None)
-                or self.ray_address
-            )
+            if current is not None and current.ray_target_pool:
+                if current.ray_job_id is None:
+                    try:
+                        pool_keys = decode_target_pool(current.ray_target_pool)
+                        configured_targets = parse_targets_config(get_settings())
+                    except (ImproperlyConfigured, ValueError):
+                        target_binding_valid = False
+                    else:
+                        candidate = (
+                            configured_targets.get(handle.ray_target_key)
+                            if handle.ray_target_key is not None
+                            and handle.ray_target_key in pool_keys
+                            else None
+                        )
+                        target_binding_valid = (
+                            candidate is not None
+                            and candidate.state == "active"
+                            and candidate.ray_address == handle.ray_address
+                        )
+                else:
+                    target_binding_valid = (
+                        current.ray_address == handle.ray_address
+                        and current.ray_target_key == handle.ray_target_key
+                    )
+            else:
+                selected_address = (
+                    getattr(current, "ray_target_address", None)
+                    or getattr(current, "ray_address", None)
+                    or self.ray_address
+                )
+                target_binding_valid = selected_address == handle.ray_address and (
+                    current is not None
+                    and (
+                        handle.ray_target_key is None
+                        if current.ray_job_id is None
+                        else current.ray_target_key == handle.ray_target_key
+                    )
+                )
             exact_row = current is not None and (
                 current.state == TaskState.RUNNING
                 and current.task_id == task_execution.task_id
@@ -795,7 +864,7 @@ class RayJobRunner(BaseRunner):
                 and current.input_reference == input_reference
                 and current.runtime_env_profile == expected_runtime_profile
                 and current.runtime_env_hash == expected_runtime_hash
-                and selected_address == handle.ray_address
+                and target_binding_valid
             )
             if not exact_row or not _has_live_worker_lease(
                 expected_worker,
@@ -1034,7 +1103,11 @@ class RayJobRunner(BaseRunner):
 
                 # The canonical request and its durable binding are complete
                 # before a Ray client is opened or any RuntimeEnv is uploaded.
-                client = self._get_client(handle.ray_address)
+                client = (
+                    self._get_client(handle.ray_address, target_key=handle.ray_target_key)
+                    if handle.ray_target_key is not None
+                    else self._get_client(handle.ray_address)
+                )
                 submission_timeout = _submission_request_timeout_seconds(settings)
                 submitted_spec = json.loads(immutable_snapshot.serialized)
                 with _bounded_submission_requests(client, timeout_seconds=submission_timeout):
@@ -1106,7 +1179,11 @@ class RayJobRunner(BaseRunner):
         """Get status of a Ray job using a single get_job_info() RPC when available."""
         client: Any | None = None
         try:
-            client = self._get_client(handle.ray_address)
+            client = (
+                self._get_client(handle.ray_address, target_key=handle.ray_target_key)
+                if handle.ray_target_key is not None
+                else self._get_client(handle.ray_address)
+            )
             with _bounded_control_requests(client):
                 get_info = getattr(client, "get_job_info", None)
                 if callable(get_info):
@@ -1155,6 +1232,8 @@ class RayJobRunner(BaseRunner):
 
     def prepare_cancellation(self, handle: SubmissionHandle) -> Any:
         """Resolve the address-pinned control client before a caller takes a row lock."""
+        if handle.ray_target_key is not None:
+            return self._get_client(handle.ray_address, target_key=handle.ray_target_key)
         return self._get_client(handle.ray_address)
 
     def cancel_prepared_with_status(
@@ -1192,7 +1271,11 @@ class RayJobRunner(BaseRunner):
     def get_logs(self, handle: SubmissionHandle) -> str | None:
         """Get logs from a Ray job."""
         try:
-            client = self._get_client(handle.ray_address)
+            client = (
+                self._get_client(handle.ray_address, target_key=handle.ray_target_key)
+                if handle.ray_target_key is not None
+                else self._get_client(handle.ray_address)
+            )
             with _bounded_control_requests(client):
                 return client.get_job_logs(handle.ray_job_id)
         except Exception:

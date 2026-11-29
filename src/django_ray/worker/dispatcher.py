@@ -1996,6 +1996,21 @@ def submit_task_to_ray_core(command: Any, task: Any) -> None:
     expected_execution_generation = int(task.execution_generation)
     expected_ray_job_id = task.ray_job_id
 
+    if getattr(task, "ray_target_pool", None):
+        command._fenced_handle_task_failure(
+            task,
+            error_message=(
+                "Task targets a multi-cluster Ray Job target pool (RAY_TARGETS) "
+                "and cannot execute on a Ray Core worker"
+            ),
+            exception_type="ImproperlyConfigured",
+            retryable=False,
+            expected_claimed_by_worker=expected_worker_id,
+            expected_attempt_number=expected_attempt_number,
+            expected_execution_generation=expected_execution_generation,
+        )
+        return
+
     if not ray.is_initialized():
         command.stdout.write(
             command.style.WARNING("  Ray not initialized, attempting to connect...")
@@ -2431,8 +2446,10 @@ def submit_task_to_ray(command: Any, task: Any) -> None:
 def build_submission_handle(command: Any, task: Any, ray_job_id: str) -> SubmissionHandle:
     """Build a submission handle from persisted task metadata."""
     dt = command_dep(command, "datetime", BUILTIN_DATETIME)
+    raw_target_key = getattr(task, "ray_target_key", None)
     return SubmissionHandle(
         ray_job_id=ray_job_id,
         ray_address=task.ray_address or "",
         submitted_at=task.started_at or dt.now(UTC),
+        ray_target_key=str(raw_target_key) if raw_target_key is not None else None,
     )

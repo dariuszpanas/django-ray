@@ -60,7 +60,7 @@ _NODE_ID = "1" * 56
 
 @dataclass(frozen=True)
 class _Lineage:
-    execution: RayTaskExecution
+    execution: Any
     target: RayTarget
     policy: RayTargetPolicyRevision
     attestation: RayTargetAttestationRevision
@@ -80,6 +80,7 @@ def _create_lineage(
     capability_precedes_lease: bool = False,
     identity_text: str | None = None,
     lease_model: Any = TaskWorkerLease,
+    execution_model: Any = RayTaskExecution,
 ) -> _Lineage:
     now = timezone.now().astimezone(UTC).replace(microsecond=123456)
     observed_at = now - timedelta(seconds=20)
@@ -109,7 +110,7 @@ def _create_lineage(
         last_heartbeat_at=claimed_at,
         is_active=True,
     )
-    execution = RayTaskExecution.objects.create(
+    execution = execution_model.objects.create(
         task_id=identity_text or f"evidence-task-{suffix}",
         callable_path="tests.tasks.evidence",
         execution_protocol_version=execution_protocol_version,
@@ -164,7 +165,7 @@ def _create_lineage(
         created_at=observed_at,
     )
     binding = RayTaskTargetBinding.objects.create(
-        execution=execution,
+        execution_id=execution.pk,
         target_policy=policy,
         created_at=observed_at,
     )
@@ -805,6 +806,7 @@ def test_migration_is_additive_and_reverse_refuses_retained_evidence() -> None:
         lineage = _create_lineage(
             suffix="reverse",
             lease_model=new_apps.get_model("django_ray", "TaskWorkerLease"),
+            execution_model=new_apps.get_model("django_ray", "RayTaskExecution"),
         )
         evidence = _create_evidence(lineage)
         with pytest.raises(RuntimeError, match="both tables to be empty"):
@@ -859,7 +861,7 @@ def _attempt_sqlite_reverse(reverse_started: Event) -> str:
         _close_owned_thread_connection()
 
 
-def _prepare_writer_race_boundary() -> Any:
+def _prepare_writer_race_boundary() -> tuple[Any, Any]:
     # Close admission while the current command's policy authority exists,
     # then isolate 0026 before active fixture rows could trigger 0028's guard.
     policy = TaskExecutionProtocolPolicy.objects.get(singleton_key=1)
@@ -869,7 +871,11 @@ def _prepare_writer_race_boundary() -> Any:
         )
     executor = MigrationExecutor(connection)
     executor.migrate(MIGRATE_TO)
-    return executor.loader.project_state(MIGRATE_TO).apps.get_model("django_ray", "TaskWorkerLease")
+    apps = executor.loader.project_state(MIGRATE_TO).apps
+    return (
+        apps.get_model("django_ray", "TaskWorkerLease"),
+        apps.get_model("django_ray", "RayTaskExecution"),
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -880,10 +886,11 @@ def test_sqlite_evidence_writer_cannot_race_partial_schema_reverse() -> None:
     release_writer = Event()
     reverse_started = Event()
     try:
-        historical_lease_model = _prepare_writer_race_boundary()
+        historical_lease_model, historical_execution_model = _prepare_writer_race_boundary()
         lineage = _create_lineage(
             suffix="sqlite-writer-fence",
             lease_model=historical_lease_model,
+            execution_model=historical_execution_model,
         )
         values = {**_raw_evidence_values(lineage), "target_execution_evidence_id": 2001}
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -959,10 +966,11 @@ def test_postgresql_evidence_writer_serializes_before_reverse_guard() -> None:
     reverse_started = Event()
     backend_pid: list[int] = []
     try:
-        historical_lease_model = _prepare_writer_race_boundary()
+        historical_lease_model, historical_execution_model = _prepare_writer_race_boundary()
         lineage = _create_lineage(
             suffix="postgres-writer-fence",
             lease_model=historical_lease_model,
+            execution_model=historical_execution_model,
         )
         values = {**_raw_evidence_values(lineage), "target_execution_evidence_id": 2001}
         with ThreadPoolExecutor(max_workers=2) as pool:
