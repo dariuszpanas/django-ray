@@ -148,24 +148,96 @@ _QUEUED_CANCEL_READ_FIELDS: tuple[str, ...] = tuple(
 )
 
 
-def _has_custom_task_finished_listeners() -> bool:
-    """Return whether any receiver beyond Django's built-in logger listens to ``task_finished``."""
-    if not task_finished.receivers:
-        return False
-    from django.tasks.signals import log_task_finished
+_INPUT_PAYLOAD_DEFERRED_FIELDS: tuple[str, ...] = ("args_json", "kwargs_json")
+_START_TASK_DEFERRED_FIELDS: tuple[str, ...] = (
+    "runtime_env_json",
+    "workflow_plan_json",
+    "progress_data",
+    "result_data",
+    "completion_data",
+    "error_message",
+    "error_traceback",
+    "cancellation_error",
+    "workflow_plan_selection",
+    "workflow_progress_summary_json",
+)
+_EXPIRE_QUEUED_DEFERRED_FIELDS: tuple[str, ...] = (
+    "runtime_env_json",
+    "workflow_plan_json",
+    "progress_data",
+    "completion_data",
+    "error_message",
+    "error_traceback",
+    "workflow_plan_selection",
+    "workflow_progress_summary_json",
+)
+_RECORD_LOST_DEFERRED_FIELDS: tuple[str, ...] = (
+    "runtime_env_json",
+    "workflow_plan_json",
+    "progress_data",
+    "completion_data",
+    "error_message",
+    "workflow_plan_selection",
+)
+_CANCEL_TASK_DEFERRED_FIELDS: tuple[str, ...] = (
+    "runtime_env_json",
+    "workflow_plan_json",
+    "progress_data",
+    "completion_data",
+    "workflow_plan_selection",
+)
+_SUCCEED_TASK_DEFERRED_FIELDS: tuple[str, ...] = (
+    "runtime_env_json",
+    "workflow_plan_json",
+    "workflow_plan_selection",
+    "progress_data",
+    "completion_data",
+    "result_data",
+    "error_message",
+    "error_traceback",
+    "cancellation_error",
+)
+_RECORD_FAILURE_DEFERRED_FIELDS: tuple[str, ...] = (
+    "workflow_plan_json",
+    "workflow_plan_selection",
+    "progress_data",
+    "completion_data",
+    "error_message",
+    "error_traceback",
+    "cancellation_error",
+)
 
+
+def _has_custom_task_signal_listeners(signal: Any, builtin_logger: Any) -> bool:
+    """Return whether any receiver beyond Django's built-in logger listens to ``signal``."""
+    if not signal.receivers:
+        return False
     from django_ray.backends import RayTaskBackend
 
-    live_receivers = getattr(task_finished, "_live_receivers", None)
+    live_receivers = getattr(signal, "_live_receivers", None)
     if callable(live_receivers):
         sync_receivers, async_receivers = cast(
             tuple[list[Any], list[Any]],
             live_receivers(RayTaskBackend),
         )
         return bool(async_receivers) or any(
-            receiver is not log_task_finished for receiver in sync_receivers
+            receiver is not builtin_logger for receiver in sync_receivers
         )
-    return bool(task_finished.has_listeners(sender=RayTaskBackend))
+    return bool(signal.has_listeners(sender=RayTaskBackend))
+
+
+def _has_custom_task_started_listeners() -> bool:
+    """Return whether any receiver beyond Django's built-in logger listens to ``task_started``."""
+    from django.tasks.signals import log_task_started
+
+    return _has_custom_task_signal_listeners(task_started, log_task_started)
+
+
+def _has_custom_task_finished_listeners() -> bool:
+    """Return whether any receiver beyond Django's built-in logger listens to ``task_finished``."""
+    from django.tasks.signals import log_task_finished
+
+    return _has_custom_task_signal_listeners(task_finished, log_task_finished)
 
 
 def _is_lifecycle_tracing_enabled() -> bool:
@@ -315,8 +387,18 @@ def start_task(
     if expected_execution_generation is not None:
         filters["execution_generation"] = expected_execution_generation
 
+    defer_fields = (
+        _START_TASK_DEFERRED_FIELDS
+        if _has_custom_task_started_listeners()
+        else (*_START_TASK_DEFERRED_FIELDS, *_INPUT_PAYLOAD_DEFERRED_FIELDS)
+    )
     with transaction.atomic():
-        current = RayTaskExecution.objects.select_for_update().filter(**filters).first()
+        current = (
+            RayTaskExecution.objects.select_for_update()
+            .filter(**filters)
+            .defer(*defer_fields)
+            .first()
+        )
         if current is None:
             return False
         if not supported_protocols.supports(int(current.execution_protocol_version)):
@@ -494,8 +576,10 @@ def _canonical_utc(value: datetime) -> str:
 
 def _attempt_workflow_progress_summary(execution: RayTaskExecution) -> str | None:
     """Return or derive one canonical terminal summary owned by this attempt."""
+    if execution.workflow_run_id is None:
+        return None
     serialized = execution.workflow_progress_summary_json
-    if serialized is None or execution.workflow_run_id is None:
+    if serialized is None:
         return None
     identity = WorkflowRunIdentity(
         task_execution_pk=execution.pk,
@@ -592,9 +676,9 @@ def _prepare_terminal_only_workflow_progress_summary(
     """Prepare one summary at the accepted durable success or failure transition."""
     if (
         execution.state not in {TaskState.SUCCEEDED, TaskState.FAILED}
-        or execution.workflow_progress_summary_json is not None
         or execution.workflow_run_id is None
         or not isinstance(execution.workflow_plan_fingerprint, str)
+        or execution.workflow_progress_summary_json is not None
         or not isinstance(execution.workflow_plan_json, str)
         or not isinstance(execution.workflow_plan_selection, str)
     ):
@@ -1178,7 +1262,17 @@ def record_failure(
             filters["execution_generation"] = expected_execution_generation
         if require_completion_data_match:
             filters["completion_data"] = expected_completion_data
-        current = RayTaskExecution.objects.select_for_update().filter(**filters).first()
+        defer_fields = _RECORD_FAILURE_DEFERRED_FIELDS
+        if not retry:
+            defer_fields = (*defer_fields, "runtime_env_json")
+        if retry or not _has_custom_task_finished_listeners():
+            defer_fields = (*defer_fields, *_INPUT_PAYLOAD_DEFERRED_FIELDS)
+        current = (
+            RayTaskExecution.objects.select_for_update()
+            .filter(**filters)
+            .defer(*defer_fields)
+            .first()
+        )
         if current is None:
             return False
         if not supported_protocols.supports(int(current.execution_protocol_version)):
@@ -1230,10 +1324,7 @@ def record_failure(
             current.error_traceback = None
             current.cancellation_status = None
             current.cancellation_error = None
-        else:
-            current.state = TaskState.FAILED
-        current.save(
-            update_fields=[
+            save_fields = [
                 "state",
                 "attempt_number",
                 "execution_generation",
@@ -1261,7 +1352,19 @@ def record_failure(
                 "workflow_plan_selection",
                 "completion_data",
             ]
-        )
+        else:
+            current.state = TaskState.FAILED
+            save_fields = [
+                "state",
+                "finished_at",
+                "error_message",
+                "error_traceback",
+                "cancellation_status",
+                "cancellation_error",
+                "executor_django_ray_version",
+                "workflow_progress_summary_json",
+            ]
+        current.save(update_fields=save_fields)
         if terminal_only_summary is not None:
             _persist_terminal_only_workflow_progress_summary(
                 current,
@@ -1288,14 +1391,23 @@ def expire_queued_tasks(
     """Terminalize one bounded locked batch whose queue deadline is due."""
     if limit <= 0:
         return ()
+    defer_fields = (
+        _EXPIRE_QUEUED_DEFERRED_FIELDS
+        if _has_custom_task_finished_listeners()
+        else (*_EXPIRE_QUEUED_DEFERRED_FIELDS, *_INPUT_PAYLOAD_DEFERRED_FIELDS)
+    )
     with transaction.atomic():
-        candidates = RayTaskExecution.objects.select_for_update(skip_locked=True).filter(
-            state=TaskState.QUEUED,
-            queue_name__in=tuple(queue_names),
-            queue_deadline_at__isnull=False,
-            queue_deadline_at__lte=now,
-            execution_protocol_version__gte=supported_protocols.minimum,
-            execution_protocol_version__lte=supported_protocols.maximum,
+        candidates = (
+            RayTaskExecution.objects.select_for_update(skip_locked=True)
+            .filter(
+                state=TaskState.QUEUED,
+                queue_name__in=tuple(queue_names),
+                queue_deadline_at__isnull=False,
+                queue_deadline_at__lte=now,
+                execution_protocol_version__gte=supported_protocols.minimum,
+                execution_protocol_version__lte=supported_protocols.maximum,
+            )
+            .defer(*defer_fields)
         )
         rows = list(candidates.order_by("queue_deadline_at", "pk")[:limit])
         expired: list[int] = []
@@ -1344,8 +1456,18 @@ def record_lost(
         filters["attempt_number"] = expected_attempt_number
     if expected_execution_generation is not None:
         filters["execution_generation"] = expected_execution_generation
+    defer_fields = (
+        _RECORD_LOST_DEFERRED_FIELDS
+        if _has_custom_task_finished_listeners()
+        else (*_RECORD_LOST_DEFERRED_FIELDS, *_INPUT_PAYLOAD_DEFERRED_FIELDS, "cancellation_error")
+    )
     with transaction.atomic():
-        current = RayTaskExecution.objects.select_for_update().filter(**filters).first()
+        current = (
+            RayTaskExecution.objects.select_for_update()
+            .filter(**filters)
+            .defer(*defer_fields)
+            .first()
+        )
         if current is None:
             return False
         if not supported_protocols.supports(int(current.execution_protocol_version)):
@@ -1442,9 +1564,18 @@ def succeed_task(
         if isinstance(result_reference, str) and is_external_result_reference(result_reference)
         else nullcontext()
     )
+    defer_fields = (
+        _SUCCEED_TASK_DEFERRED_FIELDS
+        if _has_custom_task_finished_listeners()
+        else (*_SUCCEED_TASK_DEFERRED_FIELDS, *_INPUT_PAYLOAD_DEFERRED_FIELDS)
+    )
     with fence_ctx, transaction.atomic(using=db_alias):
         current = (
-            RayTaskExecution.objects.using(db_alias).select_for_update().filter(**filters).first()
+            RayTaskExecution.objects.using(db_alias)
+            .select_for_update()
+            .filter(**filters)
+            .defer(*defer_fields)
+            .first()
         )
         if current is None:
             return False
@@ -1520,7 +1651,17 @@ def cancel_task(
             filters["execution_generation"] = expected_execution_generation
         if require_completion_data_match:
             filters["completion_data"] = expected_completion_data
-        current = RayTaskExecution.objects.select_for_update().filter(**filters).first()
+        defer_fields = (
+            _CANCEL_TASK_DEFERRED_FIELDS
+            if _has_custom_task_finished_listeners()
+            else (*_CANCEL_TASK_DEFERRED_FIELDS, *_INPUT_PAYLOAD_DEFERRED_FIELDS)
+        )
+        current = (
+            RayTaskExecution.objects.select_for_update()
+            .filter(**filters)
+            .defer(*defer_fields)
+            .first()
+        )
         if current is None:
             return False
         if not supported_protocols.supports(int(current.execution_protocol_version)):

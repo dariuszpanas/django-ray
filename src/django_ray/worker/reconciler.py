@@ -1660,6 +1660,31 @@ def _flush_ray_job_monitor_heartbeats(
             task.last_heartbeat_at = batch_now
 
 
+def _prefetch_active_reconciliation_page(
+    command: Any,
+    task_cls: Any,
+    page_pks: Sequence[int],
+    supported_protocols: ExecutionProtocolRange,
+) -> dict[int, Any] | None:
+    """Fetch one bounded active-reconciliation page in a single deferred ``IN`` query."""
+    if len(page_pks) <= 1:
+        return None
+    from django.db.models import QuerySet
+
+    try:
+        base = task_cls.objects.filter(
+            pk__in=page_pks,
+            execution_protocol_version__gte=supported_protocols.minimum,
+            execution_protocol_version__lte=supported_protocols.maximum,
+        )
+        if not isinstance(base, QuerySet):
+            return None
+        selected = command._defer_maintenance_scan_fields(base)
+        return {int(row.pk): row for row in selected}
+    except Exception:
+        return None
+
+
 def reconcile_tasks(command: Any, queues: Sequence[str] | None = None) -> int:
     """Reconcile Ray Jobs, optionally fencing orphan adoption by queue."""
     if command.sync_mode or command.shutdown_requested:
@@ -1678,6 +1703,13 @@ def reconcile_tasks(command: Any, queues: Sequence[str] | None = None) -> int:
     completed_tasks: list[int] = []
     reconciled_task_ids: set[int] = set()
     original_active_page = command._active_reconciliation_page()
+    eligible_active_pks = [pk for pk in original_active_page if pk in command.active_tasks]
+    prefetched_active = _prefetch_active_reconciliation_page(
+        command,
+        task_cls,
+        eligible_active_pks,
+        supported_protocols,
+    )
     new_orphan_task_ids: set[int] = set()
     pending_heartbeats: list[tuple[Any, str, str, int, int, datetime]] = []
     previous_heartbeats = getattr(command, "_pending_ray_job_heartbeats", None)
@@ -1694,10 +1726,17 @@ def reconcile_tasks(command: Any, queues: Sequence[str] | None = None) -> int:
             try:
                 if runner is None:
                     runner = RayJobRunner()
-                task = task_cls.objects.filter(
-                    execution_protocol_version__gte=supported_protocols.minimum,
-                    execution_protocol_version__lte=supported_protocols.maximum,
-                ).get(pk=task_pk)
+                if prefetched_active is not None:
+                    task = prefetched_active.get(task_pk)
+                    if task is None:
+                        raise task_cls.DoesNotExist()
+                else:
+                    task = command._defer_maintenance_scan_fields(
+                        task_cls.objects.filter(
+                            execution_protocol_version__gte=supported_protocols.minimum,
+                            execution_protocol_version__lte=supported_protocols.maximum,
+                        )
+                    ).get(pk=task_pk)
                 reconciled_task_ids.add(task.pk)
                 command._reconcile_ray_job_task(
                     task,
