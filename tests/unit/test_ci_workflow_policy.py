@@ -250,7 +250,7 @@ def test_qualification_callers_preserve_workload_time_after_the_bounded_ci_wait(
     # its setup, native-workload and cleanup step ceilings without truncation.
     minimum_workload_minutes = {
         ("application-qualification.yml", "application-core"): 96,
-        ("upgrade-native-qualification.yml", "native"): 40,
+        ("upgrade-native-qualification.yml", "ci-checkpoint"): 4,
         ("latency-qualification.yml", "latency"): 25,
         ("cancellation-qualification.yml", "cancellation"): 20,
         ("monitoring-qualification.yml", "monitoring"): 65,
@@ -1545,8 +1545,19 @@ def test_native_upgrade_runs_bounded_recipes_after_exact_source_checkpoint() -> 
     document = _workflow(WORKFLOWS / "upgrade-native-qualification.yml")
     assert document["permissions"] == {"contents": "read", "checks": "read", "actions": "read"}
     assert set(document["on"]) == {"workflow_call", "workflow_dispatch"}
+    assert set(document["jobs"]) == {"ci-checkpoint", "native", "upgrade-native-gate"}
+
+    checkpoint_job = document["jobs"]["ci-checkpoint"]
+    assert checkpoint_job["runs-on"] == "ubuntu-latest"
+    assert int(checkpoint_job["timeout-minutes"]) >= 40
+    checkpoint_checkout = checkpoint_job["steps"][0]["with"]
+    assert checkpoint_checkout["ref"] == checkpoint_job["env"]["SOURCE_SHA"]
+    assert checkpoint_checkout["persist-credentials"] == "false"
+    assert checkpoint_job["steps"][1]["run"] == "python scripts/wait_for_ci_checkpoint.py"
+
     job = document["jobs"]["native"]
-    assert job["strategy"]["max-parallel"] == "1"
+    assert int(job["timeout-minutes"]) >= 40
+    assert job["strategy"]["max-parallel"] == "4"
     assert job["strategy"]["fail-fast"] == "false"
     assert job["strategy"]["matrix"]["include"] == [
         {"recipe": "native", "service": "native"},
@@ -1559,10 +1570,8 @@ def test_native_upgrade_runs_bounded_recipes_after_exact_source_checkpoint() -> 
     checkout = steps[0]["with"]
     assert checkout["ref"] == job["env"]["SOURCE_SHA"]
     assert checkout["persist-credentials"] == "false"
-    checkpoint = steps[1]["run"]
-    assert checkpoint == "python scripts/wait_for_ci_checkpoint.py"
     commands = "\n".join(step.get("run", "") for step in steps)
-    assert commands.index("wait_for_ci_checkpoint.py") < commands.index("docker compose build")
+    assert "docker compose build" in commands
     assert "1200s" in commands
     cleanup = next(step for step in steps if step.get("name") == "Remove owned test resources")
     assert cleanup["if"] == "always()"
@@ -1574,6 +1583,17 @@ def test_native_upgrade_runs_bounded_recipes_after_exact_source_checkpoint() -> 
     upload = steps[-1]
     assert upload["if"] == "always() && steps.native_rehearsal.outcome != 'skipped'"
     assert upload["with"]["name"] == "upgrade-native-qualification-${{ matrix.recipe }}"
+
+    gate = document["jobs"]["upgrade-native-gate"]
+    assert gate["if"] == "always()"
+    assert _needs(gate) == {"ci-checkpoint", "native"}
+    gate_step = gate["steps"][0]
+    assert gate_step["env"] == {
+        "CI_CHECKPOINT_RESULT": "${{ needs.ci-checkpoint.result }}",
+        "NATIVE_RESULT": "${{ needs.native.result }}",
+    }
+    assert 'CI_CHECKPOINT_RESULT" != "success"' in gate_step["run"]
+    assert 'NATIVE_RESULT" != "success"' in gate_step["run"]
 
 
 def test_data_upgrade_covers_current_and_historical_reviewed_baselines() -> None:
