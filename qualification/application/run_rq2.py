@@ -522,13 +522,20 @@ def missing_submission(row, client, *, generation: str):
     """Prepare with production code, delete only its typed object, submit once."""
     from django.utils import timezone
 
+    from django_ray.execution_protocol import (
+        SUPPORTED_EXECUTION_PROTOCOL_RANGE,
+        WORKER_CAPABILITY_SCHEMA_VERSION,
+    )
+    from django_ray.lease_policy import db_clock_now
+    from django_ray.models import TaskWorkerLease
     from django_ray.ray_job_request_storage import delete_ray_job_request_reference
     from django_ray.runner.ray_job import RayJobRunner, _bounded_control_requests
 
     runner = RayJobRunner()
+    worker_id = "owned-rq2-missing-request"
     row.state = "RUNNING"
     row.execution_generation = 1
-    row.claimed_by_worker = "owned-rq2-missing-request"
+    row.claimed_by_worker = worker_id
     row.started_at = row.last_heartbeat_at = timezone.now()
     handle = runner.submission_handle(row)
     row.ray_job_id, row.ray_address = handle.ray_job_id, handle.ray_address
@@ -557,7 +564,31 @@ def missing_submission(row, client, *, generation: str):
             return kwargs["submission_id"]
 
     runner._get_client = lambda _address=None: CaptureClient()
-    submitted = runner.submit_durable(row)
+    # Hold a temporary live lease for this synthetic owner while production
+    # submit_durable() enforces worker-lease fencing against existing lease rows,
+    # then drop it so the replacement manager immediately reconciles the row.
+    db_now = db_clock_now()
+    TaskWorkerLease.objects.update_or_create(
+        worker_id=worker_id,
+        defaults={
+            "hostname": worker_id,
+            "pid": os.getpid(),
+            "queue_name": QUEUE,
+            "capability_schema_version": WORKER_CAPABILITY_SCHEMA_VERSION,
+            "min_supported_execution_protocol_version": SUPPORTED_EXECUTION_PROTOCOL_RANGE.minimum,
+            "max_supported_execution_protocol_version": SUPPORTED_EXECUTION_PROTOCOL_RANGE.maximum,
+            "legacy_admission_token": None,
+            "started_at": db_now,
+            "last_heartbeat_at": db_now,
+            "lease_expires_at": None,
+            "is_active": True,
+            "stopped_at": None,
+        },
+    )
+    try:
+        submitted = runner.submit_durable(row)
+    finally:
+        TaskWorkerLease.objects.filter(worker_id=worker_id).delete()
     row.refresh_from_db()
     if submitted.ray_job_id != handle.ray_job_id or not row.ray_job_request_reference:
         raise ValueError("Production preparation changed the owned missing request")
