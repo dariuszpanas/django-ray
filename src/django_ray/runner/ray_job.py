@@ -64,7 +64,7 @@ _SUBMISSION_REQUEST_TIMEOUT_SECONDS = 30.0
 _REQUEST_TIMEOUT_ATTRIBUTE = "_django_ray_request_timeout_seconds"
 _REQUEST_TIMEOUT_LOCAL = threading.local()
 _JOB_CLIENT_POOL: dict[
-    tuple[str, tuple[tuple[str, str], ...], tuple[str, bool | str]],
+    tuple[str, str, tuple[tuple[str, str], ...], tuple[str, bool | str]],
     Any,
 ] = {}
 _JOB_CLIENT_POOL_LOCK = threading.RLock()
@@ -438,12 +438,29 @@ def _submission_request_timeout_seconds(config: Mapping[str, Any] | None = None)
     return _SUBMISSION_REQUEST_TIMEOUT_SECONDS
 
 
+def _job_client_pool_key(
+    api_server_url: str,
+    *,
+    isolated: bool,
+    header_fp: tuple[tuple[str, str], ...],
+    verify_fp: tuple[str, bool | str],
+) -> tuple[str, str, tuple[tuple[str, str], ...], tuple[str, bool | str]]:
+    """Build a pool key that strictly separates isolated and ambient-auth clients."""
+    mode = "isolated" if isolated else "ambient"
+    return (api_server_url, mode, header_fp, verify_fp)
+
+
 def _client_auth_header_fingerprint(dashboard_sdk: Any) -> tuple[tuple[str, str], ...]:
     getter = getattr(dashboard_sdk, "get_auth_headers_if_auth_enabled", None)
     if not callable(getter):
         return ()
     try:
-        headers = getter(None)
+        headers = getter({})
+    except TypeError:
+        try:
+            headers = getter(None)
+        except Exception:
+            return ()
     except Exception:
         return ()
     if not isinstance(headers, Mapping):
@@ -540,7 +557,12 @@ def _address_pinned_job_client(
             "ray."
         )
     )
-    pool_key = (api_server_url, header_fp, verify_fp)
+    pool_key = _job_client_pool_key(
+        api_server_url,
+        isolated=use_isolated_policy,
+        header_fp=header_fp,
+        verify_fp=verify_fp,
+    )
     if can_pool:
         with _JOB_CLIENT_POOL_LOCK:
             cached = _JOB_CLIENT_POOL.get(pool_key)
