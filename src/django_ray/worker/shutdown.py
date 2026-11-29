@@ -17,6 +17,8 @@ from django_ray.worker import (
     BUILTIN_DATETIME,
     close_old_db_connections,
     command_dep,
+    get_task_deferred,
+    prefetch_tasks_deferred,
     task_model,
 )
 
@@ -107,11 +109,19 @@ def prepare_shutdown_handoff(command: Any) -> None:
             if remaining_handles is not None
             else tuple(runner.pending_task_handles)
         )
+        prefetched_pending = prefetch_tasks_deferred(
+            command, task_cls, [handle.task_pk for handle in pending_handles]
+        )
         for pending_handle in pending_handles:
             if command.lease_ownership_lost:
                 break
             try:
-                task = task_cls.objects.get(pk=pending_handle.task_pk)
+                if prefetched_pending is not None:
+                    task = prefetched_pending.get(int(pending_handle.task_pk))
+                    if task is None:
+                        raise task_cls.DoesNotExist()
+                else:
+                    task = get_task_deferred(command, task_cls, pending_handle.task_pk)
             except task_cls.DoesNotExist:
                 continue
             if (
@@ -206,14 +216,27 @@ def prepare_shutdown_handoff(command: Any) -> None:
                 )
 
     if command.execution_mode == "ray":
-        for task_pk, ray_job_id in list(command.active_tasks.items()):
+        active_items = list(command.active_tasks.items())
+        prefetched_active = prefetch_tasks_deferred(
+            command,
+            task_cls,
+            [
+                task_pk
+                for task_pk, _ray_job_id in active_items
+                if command.active_task_identities.get(task_pk) is not None
+            ],
+        )
+        for task_pk, ray_job_id in active_items:
             if command.lease_ownership_lost:
                 break
             identity = command.active_task_identities.get(task_pk)
             handed_off = False
             if identity is not None:
                 try:
-                    task = task_cls.objects.get(pk=task_pk)
+                    if prefetched_active is not None:
+                        task = prefetched_active.get(int(task_pk))
+                    else:
+                        task = get_task_deferred(command, task_cls, task_pk)
                 except task_cls.DoesNotExist:
                     task = None
                 if task is not None and (

@@ -42,6 +42,7 @@ from django_ray.runner.leasing import (
 )
 from django_ray.worker import (
     BUILTIN_DATETIME,
+    CLAIM_DEFERRED_FIELDS,
     CLAIM_UPDATE_FIELDS,
     DB_BACKOFF_INITIAL_SECONDS,
     DB_BACKOFF_MAX_SECONDS,
@@ -1146,7 +1147,9 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
 
         selection_now = dt.now(UTC)
 
-        tasks = list(
+        from django.db.models import QuerySet
+
+        claim_qs = (
             task_cls.objects.select_for_update(skip_locked=True)
             .filter(
                 state=TaskState.QUEUED,
@@ -1156,8 +1159,11 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
             )
             .filter(Q(run_after__isnull=True) | Q(run_after__lte=selection_now))
             .filter(Q(queue_deadline_at__isnull=True) | Q(queue_deadline_at__gt=selection_now))
-            .order_by("-priority", "created_at", "pk")[:available_slots]
+            .order_by("-priority", "created_at", "pk")
         )
+        if isinstance(claim_qs, QuerySet):
+            claim_qs = claim_qs.defer(*CLAIM_DEFERRED_FIELDS)
+        tasks = list(claim_qs[:available_slots])
 
         claim_now = selection_now
         if tasks:

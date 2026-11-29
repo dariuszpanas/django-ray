@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import UTC, datetime, timedelta
 from io import StringIO
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -26,12 +28,36 @@ from django_ray.lifecycle import (
 )
 from django_ray.management.commands.django_ray_worker import Command
 from django_ray.models import RayTaskExecution, TaskAttempt, TaskState
+from django_ray.runner.base import SubmissionHandle
+from django_ray.runner.cancellation import (
+    CancellationOutcome,
+    CancellationOutcomeStatus,
+    PreparedRemoteCancellation,
+)
+from django_ray.runner.ray_core import RayCoreCompletion, RayCoreHandle
 from django_ray.runtime.runtime_env import normalize_runtime_env
-from django_ray.worker import DEFERRED_MAINTENANCE_SCAN_FIELDS
+from django_ray.worker import (
+    CLAIM_DEFERRED_FIELDS,
+    DEFERRED_MAINTENANCE_SCAN_FIELDS,
+    get_task_deferred,
+    prefetch_tasks_deferred,
+)
 from django_ray.worker.reconciler import _prefetch_active_reconciliation_page
 
 PROTOCOLS = ExecutionProtocolRange(1, 2)
 _LARGE_BLOB = "x" * 16_384
+
+
+_CORE_HEAVY_PAYLOAD_FIELDS = frozenset(
+    {
+        "args_json",
+        "kwargs_json",
+        "runtime_env_json",
+        "workflow_plan_json",
+        "workflow_plan_selection",
+        "progress_data",
+    }
+)
 
 
 def _execution_select_columns(queries: CaptureQueriesContext) -> list[set[str]]:
@@ -462,3 +488,528 @@ def test_lifecycle_transitions_preserve_input_payloads_for_custom_signal_listene
     assert by_id["sig-cancel"].args == [5] and by_id["sig-cancel"].kwargs == {"k": "cancel"}
     assert by_id["sig-ok"].args == [6] and by_id["sig-ok"].kwargs == {"k": "ok"}
     assert by_id["sig-fail"].args == [7] and by_id["sig-fail"].kwargs == {"k": "fail"}
+
+
+@pytest.mark.django_db
+def test_orphan_reconciliation_batches_page_in_one_deferred_query_and_honors_snapshot_patch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command = Command(stdout=StringIO())
+    command.worker_id = "orphan-batch-worker"
+    command._create_lease("default")
+    peer = Command(stdout=StringIO())
+    peer.worker_id = "orphan-live-peer"
+    peer._create_lease("default")
+
+    orphans = [
+        _seed_heavy_task(
+            f"orphan-batch-{index}",
+            worker_id="dead-orphan-owner",
+            ray_job_id=f"raysubmit_orphan_batch_{index}",
+        )
+        for index in range(6)
+    ]
+    _seed_heavy_task(
+        "orphan-peer-owned",
+        worker_id=peer.worker_id,
+        ray_job_id="raysubmit_orphan_peer_owned",
+    )
+    _seed_heavy_task(
+        "orphan-self-owned",
+        worker_id=command.worker_id,
+        ray_job_id="raysubmit_orphan_self_owned",
+    )
+
+    monkeypatch.setattr("django_ray.runner.ray_job.RayJobRunner", Mock())
+    adopted_deferred: list[set[str]] = []
+
+    def fake_adopt(task: RayTaskExecution, *, now: datetime) -> bool:
+        del now
+        adopted_deferred.append(task.get_deferred_fields())
+        return False
+
+    monkeypatch.setattr(command, "_adopt_orphaned_ray_job_task", fake_adopt)
+
+    with CaptureQueriesContext(connection) as queries:
+        command.reconcile_tasks(queues=["default"])
+
+    assert len(adopted_deferred) == len(orphans)
+    assert all(set(DEFERRED_MAINTENANCE_SCAN_FIELDS) <= fields for fields in adopted_deferred)
+
+    table = RayTaskExecution._meta.db_table
+    orphan_select_entries = [
+        entry
+        for entry in queries.captured_queries
+        if entry["sql"].lstrip().upper().startswith("SELECT") and f'FROM "{table}"' in entry["sql"]
+    ]
+    orphan_prefetch_queries = [
+        entry
+        for entry in orphan_select_entries
+        if f'"{table}"."id" IN (' in entry["sql"] and "NOT (" not in entry["sql"]
+    ]
+    orphan_single_pk_queries = [
+        entry
+        for entry in orphan_select_entries
+        if f'"{table}"."id" =' in entry["sql"] and "LIMIT 1" in entry["sql"]
+    ]
+    assert len(orphan_prefetch_queries) == 1
+    assert orphan_single_pk_queries == []
+    for cols in _execution_select_columns(queries):
+        assert cols.isdisjoint(DEFERRED_MAINTENANCE_SCAN_FIELDS)
+    prefetch_cols = _execution_select_columns(
+        cast(
+            CaptureQueriesContext,
+            SimpleNamespace(captured_queries=orphan_prefetch_queries),
+        )
+    )[0]
+    assert "completion_data" in prefetch_cols
+
+    # When _maintenance_snapshot is patched on the instance, orphan prefetch disables cleanly.
+    patched_calls: list[int] = []
+    original_snapshot = command._maintenance_snapshot
+
+    def spy_snapshot(kind: str, queryset: Any, candidate: Any) -> Any:
+        patched_calls.append(candidate.pk)
+        return original_snapshot(kind, queryset, candidate)
+
+    monkeypatch.setattr(command, "_maintenance_snapshot", spy_snapshot)
+    adopted_deferred.clear()
+    command.reconcile_tasks(queues=["default"])
+    assert patched_calls == [task.pk for task in orphans]
+
+
+@pytest.mark.django_db
+def test_ray_core_completions_and_lost_handles_batch_deferred_lookups_and_honor_get_patch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command = Command(stdout=StringIO())
+    command.worker_id = "rc-batch-worker"
+    command.execution_mode = "local"
+    command._create_lease("default")
+
+    tasks = [_seed_heavy_task(f"rc-batch-{i}", worker_id=command.worker_id) for i in range(4)]
+    missing_pk = int(tasks[-1].pk) + 9999
+    handles = [
+        RayCoreHandle(
+            task_pk=int(task.pk),
+            object_ref=object(),
+            submitted_at=datetime.now(UTC),
+            task_name="add",
+            attempt_number=1,
+            execution_generation=1,
+        )
+        for task in tasks
+    ]
+    missing_handle = RayCoreHandle(
+        task_pk=missing_pk,
+        object_ref=object(),
+        submitted_at=datetime.now(UTC),
+        task_name="missing",
+        attempt_number=1,
+        execution_generation=1,
+    )
+    completions = [
+        RayCoreCompletion(
+            task_pk=int(task.pk),
+            attempt_number=1,
+            execution_generation=1,
+            result_json=json.dumps({"success": True, "result": index}),
+        )
+        for index, task in enumerate(tasks)
+    ] + [
+        RayCoreCompletion(
+            task_pk=missing_pk,
+            attempt_number=1,
+            execution_generation=1,
+            result_json=json.dumps({"success": True, "result": -1}),
+        )
+    ]
+
+    class BatchRunner:
+        def __init__(self, initial: list[RayCoreHandle], ready: list[RayCoreCompletion]) -> None:
+            self.pending: dict[int, RayCoreHandle] = {h.task_pk: h for h in initial}
+            self.ready = list(ready)
+            self.acked: list[RayCoreHandle] = []
+
+        @property
+        def pending_count(self) -> int:
+            return len(self.pending)
+
+        @property
+        def pending_task_handles(self) -> tuple[RayCoreHandle, ...]:
+            return tuple(self.pending.values())
+
+        def retire_pending_handle(self, target: RayCoreHandle) -> bool:
+            return self.pending.pop(target.task_pk, None) is not None
+
+        def peek_completed(self, _handles: tuple[RayCoreHandle, ...]) -> list[RayCoreCompletion]:
+            return list(self.ready)
+
+        def acknowledge_completed(self, target: RayCoreHandle) -> None:
+            self.acked.append(target)
+            self.pending.pop(target.task_pk, None)
+
+    runner = BatchRunner([*handles, missing_handle], completions)
+    command.ray_core_runner = cast(Any, runner)
+    # Pre-seed partition cache so poll_ray_core_tasks goes straight into completion batching.
+    command._last_partitioned_handles = runner.pending_task_handles
+    command._last_ray_core_authority_check = 100.0
+    command.last_task_monitor_heartbeat = 100.0
+    command.task_monitor_heartbeat_interval = 60.0
+    monkeypatch.setattr("django_ray.worker.reconciler.stdlib_time.monotonic", lambda: 100.1)
+    monkeypatch.setitem(sys.modules, "ray", SimpleNamespace(is_initialized=lambda: True))
+
+    with CaptureQueriesContext(connection) as batch_queries:
+        processed = command.poll_ray_core_tasks()
+
+    assert processed == 5
+    assert runner.pending_count == 0
+    for index, task in enumerate(tasks):
+        task.refresh_from_db()
+        assert task.state == TaskState.SUCCEEDED
+        assert task.result_data == str(index)
+
+    table = RayTaskExecution._meta.db_table
+    prefetch_in_queries = [
+        entry
+        for entry in batch_queries.captured_queries
+        if entry["sql"].lstrip().upper().startswith("SELECT")
+        and f'FROM "{table}"' in entry["sql"]
+        and f'"{table}"."id" IN (' in entry["sql"]
+    ]
+    assert len(prefetch_in_queries) == 1
+    prefetch_cols = _execution_select_columns(
+        cast(CaptureQueriesContext, SimpleNamespace(captured_queries=prefetch_in_queries))
+    )[0]
+    assert prefetch_cols.isdisjoint(DEFERRED_MAINTENANCE_SCAN_FIELDS)
+    for cols in _execution_select_columns(batch_queries):
+        assert cols.isdisjoint(_CORE_HEAVY_PAYLOAD_FIELDS)
+
+    # Single-completion direct call also defers all maintenance scan fields.
+    single_task = _seed_heavy_task("rc-single-0", worker_id=command.worker_id)
+    single_completion = RayCoreCompletion(
+        task_pk=int(single_task.pk),
+        attempt_number=1,
+        execution_generation=1,
+        result_json=json.dumps({"success": True, "result": 42}),
+    )
+    with CaptureQueriesContext(connection) as single_queries:
+        assert command._apply_ray_core_completion(single_completion) is True
+    single_task.refresh_from_db()
+    assert single_task.state == TaskState.SUCCEEDED
+    single_selects = _execution_select_columns(single_queries)
+    assert single_selects[0].isdisjoint(DEFERRED_MAINTENANCE_SCAN_FIELDS)
+    for cols in single_selects:
+        assert cols.isdisjoint(_CORE_HEAVY_PAYLOAD_FIELDS)
+
+    # terminalize_lost_ray_core_handles batches all handles in one deferred IN query.
+    lost_tasks = [_seed_heavy_task(f"rc-lost-{i}", worker_id=command.worker_id) for i in range(3)]
+    lost_missing_pk = int(lost_tasks[-1].pk) + 9999
+    lost_handles = tuple(
+        RayCoreHandle(
+            task_pk=int(t.pk),
+            object_ref=object(),
+            submitted_at=datetime.now(UTC),
+            task_name="lost",
+            attempt_number=1,
+            execution_generation=1,
+        )
+        for t in lost_tasks
+    ) + (
+        RayCoreHandle(
+            task_pk=lost_missing_pk,
+            object_ref=object(),
+            submitted_at=datetime.now(UTC),
+            task_name="lost-missing",
+            attempt_number=1,
+            execution_generation=1,
+        ),
+    )
+    lost_runner = BatchRunner(list(lost_handles), [])
+    with CaptureQueriesContext(connection) as lost_queries:
+        lost_count = command._terminalize_lost_ray_core_handles(
+            cast(Any, lost_runner),
+            lost_handles,
+            error_message="Ray disconnected",
+        )
+    assert lost_count == len(lost_tasks)
+    assert lost_runner.pending_count == 0
+    lost_in_queries = [
+        entry
+        for entry in lost_queries.captured_queries
+        if entry["sql"].lstrip().upper().startswith("SELECT")
+        and f'FROM "{table}"' in entry["sql"]
+        and f'"{table}"."id" IN (' in entry["sql"]
+    ]
+    assert len(lost_in_queries) == 1
+    lost_prefetch_cols = _execution_select_columns(
+        cast(CaptureQueriesContext, SimpleNamespace(captured_queries=lost_in_queries))
+    )[0]
+    assert lost_prefetch_cols.isdisjoint(DEFERRED_MAINTENANCE_SCAN_FIELDS)
+    # RayConnectionError schedules a retry, so inner record_failure(retry=True) loads
+    # runtime_env_json for snapshot validation while omitting all other heavy payloads.
+    for cols in _execution_select_columns(lost_queries):
+        assert cols.isdisjoint(_CORE_HEAVY_PAYLOAD_FIELDS - {"runtime_env_json"})
+
+    # Manager `.get` monkeypatches bypass deferred lookup and prefetch safely.
+    seen_pks: list[int] = []
+
+    def patched_get(*, pk: int) -> RayTaskExecution:
+        seen_pks.append(pk)
+        return single_task
+
+    monkeypatch.setattr(RayTaskExecution.objects, "get", patched_get)
+    assert prefetch_tasks_deferred(command, RayTaskExecution, [1, 2]) is None
+    assert get_task_deferred(command, RayTaskExecution, int(single_task.pk)) is single_task
+    assert seen_pks == [int(single_task.pk)]
+
+    # Restoring the original bound method onto manager.__dict__ (as pytest 8.3.x
+    # monkeypatch.undo() does) still allows deferred/batched lookups afterward.
+    monkeypatch.undo()
+    original_bound_get = RayTaskExecution.objects.get
+    RayTaskExecution.objects.__dict__["get"] = original_bound_get
+    try:
+        restored_batch = prefetch_tasks_deferred(
+            command, RayTaskExecution, [int(tasks[0].pk), int(tasks[1].pk)]
+        )
+        assert restored_batch is not None
+        assert set(restored_batch) == {int(tasks[0].pk), int(tasks[1].pk)}
+    finally:
+        RayTaskExecution.objects.__dict__.pop("get", None)
+
+    # Non-BaseManager mocks and transient prefetch exceptions fall back cleanly.
+    mock_cls = Mock()
+    mock_cls.objects.get.return_value = single_task
+    assert prefetch_tasks_deferred(command, mock_cls, [1, 2]) is None
+    assert get_task_deferred(command, mock_cls, int(single_task.pk)) is single_task
+
+    broken_cmd = SimpleNamespace(
+        _defer_maintenance_scan_fields=lambda _qs: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    assert prefetch_tasks_deferred(broken_cmd, RayTaskExecution, [1, 2]) is None
+
+
+@pytest.mark.django_db
+def test_claim_and_process_tasks_defers_overwritten_payload_fields_without_lazy_reloads(
+    monkeypatch: pytest.MonkeyPatch,
+    django_capture_on_commit_callbacks: Any,
+) -> None:
+    command = Command(stdout=StringIO())
+    command.worker_id = "claim-defer-worker"
+    command.execution_mode = "sync"
+    command.sync_mode = True
+    command._create_lease("default")
+    command._last_expiry_sweep_monotonic = 100.0
+    command._last_successful_heartbeat_monotonic = 100.0
+    monkeypatch.setattr("django_ray.worker.claimer.stdlib_time.monotonic", lambda: 100.1)
+
+    queued_tasks = [
+        _seed_heavy_task(f"claim-defer-{index}", state=TaskState.QUEUED) for index in range(3)
+    ]
+    for task in queued_tasks:
+        task.completion_data = json.dumps({"stale": _LARGE_BLOB})
+        task.workflow_progress_summary_json = json.dumps({"stale": _LARGE_BLOB})
+        task.save(update_fields=["completion_data", "workflow_progress_summary_json"])
+
+    started_payloads: list[tuple[list[Any], dict[str, Any]]] = []
+    dispatched: list[RayTaskExecution] = []
+
+    def on_started(sender: Any, task_result: RayTaskResult, **_kwargs: Any) -> None:
+        del sender
+        started_payloads.append((list(task_result.args), dict(task_result.kwargs)))
+
+    monkeypatch.setattr(command, "process_task", lambda task: dispatched.append(task))
+    command.sync_mode = False
+    command.execution_mode = "ray"
+
+    task_started.connect(on_started)
+    try:
+        with (
+            CaptureQueriesContext(connection) as claim_queries,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
+            claimed = command.claim_and_process_tasks(["default"], concurrency=3)
+    finally:
+        task_started.disconnect(on_started)
+
+    assert claimed == 3
+    assert len(dispatched) == 3
+    assert len(started_payloads) == 3
+    assert all(
+        args[0] == 10 and kwargs["label"] == _LARGE_BLOB for args, kwargs in started_payloads
+    )
+    for task in dispatched:
+        for field_name in CLAIM_DEFERRED_FIELDS:
+            assert getattr(task, field_name) is None
+
+    # Only ONE SELECT against RayTaskExecution (the claim query), with ZERO lazy reloads.
+    exec_selects = _execution_select_columns(claim_queries)
+    assert len(exec_selects) == 1
+    assert exec_selects[0].isdisjoint(CLAIM_DEFERRED_FIELDS)
+    assert {"args_json", "kwargs_json", "runtime_env_json"} <= exec_selects[0]
+
+
+@pytest.mark.django_db
+def test_shutdown_handoff_batches_deferred_lookups_for_ray_core_and_ray_job() -> None:
+    table = RayTaskExecution._meta.db_table
+
+    # 1. Ray Core shutdown handoff batches pending handles in one deferred IN query.
+    rc_cmd = Command(stdout=StringIO())
+    rc_cmd.worker_id = "shutdown-rc-worker"
+    rc_cmd.execution_mode = "local"
+    rc_cmd._create_lease("default")
+    rc_tasks = [_seed_heavy_task(f"shut-rc-{i}", worker_id=rc_cmd.worker_id) for i in range(3)]
+    rc_missing = int(rc_tasks[-1].pk) + 9999
+    rc_handles = tuple(
+        RayCoreHandle(
+            task_pk=int(t.pk),
+            object_ref=object(),
+            submitted_at=datetime.now(UTC),
+            task_name="shut",
+            attempt_number=1,
+            execution_generation=1,
+        )
+        for t in rc_tasks
+    ) + (
+        RayCoreHandle(
+            task_pk=rc_missing,
+            object_ref=object(),
+            submitted_at=datetime.now(UTC),
+            task_name="shut-missing",
+            attempt_number=1,
+            execution_generation=1,
+        ),
+    )
+
+    class ShutdownRunner:
+        pending_task_handles = rc_handles
+
+        def drain_ready_for_shutdown(self) -> tuple[list[Any], tuple[RayCoreHandle, ...]]:
+            return [], rc_handles
+
+        def cancel_pending_with_status(self, _handle: RayCoreHandle) -> CancellationOutcome:
+            return CancellationOutcome(CancellationOutcomeStatus.REQUESTED)
+
+    rc_cmd.ray_core_runner = cast(Any, ShutdownRunner())
+    with CaptureQueriesContext(connection) as rc_queries:
+        rc_cmd._prepare_shutdown_handoff()
+
+    for task in rc_tasks:
+        task.refresh_from_db()
+        assert task.state == TaskState.CANCELLED
+    rc_in_queries = [
+        entry
+        for entry in rc_queries.captured_queries
+        if entry["sql"].lstrip().upper().startswith("SELECT")
+        and f'FROM "{table}"' in entry["sql"]
+        and f'"{table}"."id" IN (' in entry["sql"]
+    ]
+    assert len(rc_in_queries) == 1
+    rc_prefetch_cols = _execution_select_columns(
+        cast(CaptureQueriesContext, SimpleNamespace(captured_queries=rc_in_queries))
+    )[0]
+    assert rc_prefetch_cols.isdisjoint(DEFERRED_MAINTENANCE_SCAN_FIELDS)
+    for cols in _execution_select_columns(rc_queries):
+        assert cols.isdisjoint(_CORE_HEAVY_PAYLOAD_FIELDS)
+
+    # 2. Ray Job shutdown handoff batches active tasks in one deferred IN query.
+    rj_cmd = Command(stdout=StringIO())
+    rj_cmd.worker_id = "shutdown-rj-worker"
+    rj_cmd.execution_mode = "ray"
+    rj_cmd._create_lease("default")
+    rj_tasks = [
+        _seed_heavy_task(
+            f"shut-rj-{i}",
+            worker_id=rj_cmd.worker_id,
+            ray_job_id=f"raysubmit_shut_rj_{i}",
+        )
+        for i in range(3)
+    ]
+    rj_missing = int(rj_tasks[-1].pk) + 9999
+    rj_cmd.active_tasks = {
+        **{int(t.pk): str(t.ray_job_id) for t in rj_tasks},
+        rj_missing: "raysubmit_shut_missing",
+    }
+    rj_cmd.active_task_identities = {
+        **{int(t.pk): (1, 1) for t in rj_tasks},
+        rj_missing: (1, 1),
+    }
+
+    with CaptureQueriesContext(connection) as rj_queries:
+        rj_cmd._prepare_shutdown_handoff()
+
+    assert len(rj_cmd.active_tasks) == 0
+    for task in rj_tasks:
+        task.refresh_from_db()
+        assert task.state == TaskState.RUNNING
+        assert task.claimed_by_worker is None
+    rj_in_queries = [
+        entry
+        for entry in rj_queries.captured_queries
+        if entry["sql"].lstrip().upper().startswith("SELECT")
+        and f'FROM "{table}"' in entry["sql"]
+        and f'"{table}"."id" IN (' in entry["sql"]
+    ]
+    assert len(rj_in_queries) == 1
+    for cols in _execution_select_columns(rj_queries):
+        assert cols.isdisjoint(DEFERRED_MAINTENANCE_SCAN_FIELDS)
+
+
+@pytest.mark.django_db
+def test_mismatched_ray_job_submission_defers_snapshot_payload_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command = Command(stdout=StringIO())
+    command.worker_id = "mismatch-defer-worker"
+    command.execution_mode = "ray"
+    command._create_lease("default")
+    task = _seed_heavy_task(
+        "mismatch-defer-001",
+        worker_id=command.worker_id,
+        ray_job_id="raysubmit_reserved_001",
+    )
+    task.ray_address = "http://127.0.0.1:8265"
+    task.save(update_fields=["ray_address"])
+    now = datetime.now(UTC)
+    reserved = SubmissionHandle(
+        ray_job_id="raysubmit_reserved_001",
+        ray_address="http://127.0.0.1:8265",
+        submitted_at=now,
+    )
+    observed = SubmissionHandle(
+        ray_job_id="raysubmit_observed_001",
+        ray_address="http://127.0.0.1:8265",
+        submitted_at=now,
+    )
+    monkeypatch.setattr(
+        "django_ray.worker.dispatcher.default_prepare_remote_cancellation",
+        lambda _runner, _handle: PreparedRemoteCancellation(supported=True),
+    )
+    monkeypatch.setattr(
+        command,
+        "_cancel_mismatched_submissions",
+        lambda *_args, **_kwargs: CancellationOutcome(CancellationOutcomeStatus.REQUESTED),
+    )
+
+    with CaptureQueriesContext(connection) as mismatch_queries:
+        command._handle_mismatched_ray_job_submission(
+            task,
+            Mock(),
+            reserved_handle=reserved,
+            observed_handle=observed,
+            expected_worker_id=command.worker_id,
+            expected_attempt_number=1,
+            expected_execution_generation=1,
+            error_message="Observed unexpected job id",
+            exception_type="RaySubmissionIdentityMismatch",
+        )
+
+    task.refresh_from_db()
+    assert task.state == TaskState.FAILED
+    exec_selects = _execution_select_columns(mismatch_queries)
+    assert len(exec_selects) >= 2
+    # Both pre-lock snapshot reads (authoritative_snapshot and latest_snapshot) omit all 11 fields.
+    assert exec_selects[0].isdisjoint(DEFERRED_MAINTENANCE_SCAN_FIELDS)
+    assert exec_selects[2].isdisjoint(DEFERRED_MAINTENANCE_SCAN_FIELDS)
+    for cols in exec_selects:
+        assert cols.isdisjoint(_CORE_HEAVY_PAYLOAD_FIELDS)

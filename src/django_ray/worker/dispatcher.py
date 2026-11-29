@@ -70,6 +70,7 @@ from django_ray.worker import (
     close_old_db_connections,
     command_dep,
     fenced_external_result_persistence,
+    get_task_deferred,
     task_model,
 )
 
@@ -1747,7 +1748,7 @@ def handle_mismatched_ray_job_submission(
     }
 
     try:
-        authoritative_snapshot = task_cls.objects.get(pk=task.pk)
+        authoritative_snapshot = get_task_deferred(command, task_cls, task.pk)
     except task_cls.DoesNotExist:
         authoritative_snapshot = None
     if expected_worker_id == command.worker_id and authoritative_snapshot is not None:
@@ -1809,7 +1810,7 @@ def handle_mismatched_ray_job_submission(
             # then commit terminalization inside a short authoritative transaction.
             for _attempt in range(2):
                 try:
-                    latest_snapshot = task_cls.objects.get(pk=task.pk)
+                    latest_snapshot = get_task_deferred(command, task_cls, task.pk)
                 except task_cls.DoesNotExist:
                     break
                 pre_completion_data = latest_snapshot.completion_data
