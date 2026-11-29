@@ -8,12 +8,19 @@ import re
 from collections import Counter
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Count, Min, Q
 
 from django_ray.conf.settings import get_settings
-from django_ray.conf.targets import get_target_config, resolve_target_http_policy
+from django_ray.conf.targets import (
+    TargetHttpPolicyAmbiguityError,
+    canonical_target_address,
+    get_target_config,
+    parse_targets_config,
+    resolve_target_http_policy,
+)
 from django_ray.redaction import redact_text, redact_value
 from django_ray.workflow.plans import (
     PLAN_DOMAIN_SEPARATOR,
@@ -623,6 +630,7 @@ def get_workflow_snapshot(
         "task_state": execution.state,
         "attempt_number": execution.attempt_number,
         "execution_generation": execution.execution_generation,
+        "ray_target_key": execution.ray_target_key,
         "workflow_run_id": (
             str(execution.workflow_run_id) if execution.workflow_run_id is not None else None
         ),
@@ -940,6 +948,72 @@ def get_ray_task_logs(
         raise WorkflowObservabilityError("Ray Log API is unavailable") from error
 
 
+def _is_http_address(address: str) -> bool:
+    if "://" not in address:
+        return False
+    return urlsplit(address).scheme.lower() in {"http", "https"}
+
+
+def _resolve_execution_live_target(
+    execution: RayTaskExecution,
+) -> tuple[str | None, str | None]:
+    """Resolve ``(address, target_key)`` for live State/Log lookups on ``execution``.
+
+    Resolution order:
+    1. If ``execution.ray_target_key`` is set, return ``(None, target_key)`` so
+       State/Log helpers resolve ``TARGETS[target_key]`` (including explicit
+       ``STATE_API_ADDRESS``, ``HEADERS``, and ``TLS_VERIFY``) and fail closed
+       if the named target is unknown or lacks an HTTP(S) State API endpoint.
+    2. Otherwise, if ``execution.ray_address`` is recorded:
+       - If it matches named target(s) in ``DJANGO_RAY["TARGETS"]``, resolve
+         the target's effective State API address and HTTP policy (failing
+         closed on conflicting matches so credentials never bleed).
+       - Otherwise, if it is an explicit HTTP(S) address (e.g. legacy
+         ``OPTIONS["RAY_ADDRESS"]`` in ``ray_job`` mode), return
+         ``(execution.ray_address, None)`` so the pinned client queries that
+         exact head rather than global ``RAY_STATE_API_ADDRESS``.
+       - Otherwise (e.g. legacy single-cluster ``ray://...``, ``auto``, or
+         ``local``), return ``(None, None)`` to preserve global
+         ``RAY_STATE_API_ADDRESS`` / connected Ray fallback.
+    3. Otherwise return ``(None, None)``.
+    """
+    raw_target_key = getattr(execution, "ray_target_key", None)
+    if isinstance(raw_target_key, str) and raw_target_key:
+        return None, raw_target_key
+
+    raw_address = getattr(execution, "ray_address", None)
+    if not isinstance(raw_address, str) or not raw_address:
+        return None, None
+
+    config = get_settings()
+    targets = parse_targets_config(config)
+    if targets:
+        canonical = canonical_target_address(raw_address)
+        if canonical is not None:
+            matches = [
+                target
+                for target in targets.values()
+                if target.canonical_ray_address == canonical
+                or target.canonical_state_api_address == canonical
+            ]
+            if len(matches) == 1:
+                return None, matches[0].key
+            if len(matches) > 1:
+                distinct_policies = {target.http_policy.pool_fingerprint() for target in matches}
+                distinct_endpoints = {target.effective_state_api_address for target in matches}
+                if len(distinct_policies) > 1 or len(distinct_endpoints) > 1:
+                    matched_keys = ", ".join(sorted(target.key for target in matches))
+                    raise TargetHttpPolicyAmbiguityError(
+                        "django-ray: execution ray_address matches multiple TARGETS entries "
+                        f"with conflicting State API or HTTP policies ({matched_keys})"
+                    )
+                return None, matches[0].key
+
+    if _is_http_address(raw_address):
+        return raw_address, None
+    return None, None
+
+
 def get_workflow_node_snapshot(
     execution: RayTaskExecution,
     node_id: str,
@@ -974,19 +1048,43 @@ def get_workflow_node_snapshot(
         if not ray_task_id:
             live.update(status="unavailable", reason="ray_task_id_unavailable")
         else:
+            live_address: str | None = None
+            live_target_key: str | None = None
             try:
-                live["ray_state"] = get_ray_task_state(str(ray_task_id))
+                live_address, live_target_key = _resolve_execution_live_target(execution)
+                if live_address is None and live_target_key is None:
+                    live["ray_state"] = get_ray_task_state(str(ray_task_id))
+                elif live_target_key is not None:
+                    live["ray_state"] = get_ray_task_state(
+                        str(ray_task_id),
+                        address=live_address,
+                        target_key=live_target_key,
+                    )
+                else:
+                    live["ray_state"] = get_ray_task_state(
+                        str(ray_task_id),
+                        address=live_address,
+                    )
                 live["status"] = "available"
             except Exception:
                 live.update(status="unavailable", reason="state_api_unavailable")
             if include_logs and live["status"] == "available":
                 try:
-                    logs, truncated = _get_ray_task_logs_with_metadata(
-                        str(ray_task_id),
-                        address=None,
-                        tail=tail,
-                        max_bytes=max_log_bytes,
-                    )
+                    if live_target_key is not None:
+                        logs, truncated = _get_ray_task_logs_with_metadata(
+                            str(ray_task_id),
+                            address=live_address,
+                            tail=tail,
+                            max_bytes=max_log_bytes,
+                            target_key=live_target_key,
+                        )
+                    else:
+                        logs, truncated = _get_ray_task_logs_with_metadata(
+                            str(ray_task_id),
+                            address=live_address,
+                            tail=tail,
+                            max_bytes=max_log_bytes,
+                        )
                     live["logs"] = logs
                     live["logs_truncated"] = truncated
                 except Exception:
@@ -998,6 +1096,7 @@ def get_workflow_node_snapshot(
         "task_state": execution.state,
         "attempt_number": execution.attempt_number,
         "execution_generation": execution.execution_generation,
+        "ray_target_key": execution.ray_target_key,
         "workflow_run_id": (
             str(execution.workflow_run_id) if execution.workflow_run_id is not None else None
         ),
