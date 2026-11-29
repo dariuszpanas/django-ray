@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from html.parser import HTMLParser
 from types import SimpleNamespace
 from typing import Any
 
@@ -70,6 +71,32 @@ _MULTI_TARGET_CONFIG: dict[str, Any] = {
         },
     },
 }
+
+
+class _HtmlLinkAndTextCollector(HTMLParser):
+    """Collect exact anchor href attributes and stripped text nodes from rendered Admin HTML."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hrefs: set[str] = set()
+        self.texts: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "a":
+            for name, value in attrs:
+                if name == "href" and value is not None:
+                    self.hrefs.add(value)
+
+    def handle_data(self, data: str) -> None:
+        stripped = data.strip()
+        if stripped:
+            self.texts.add(stripped)
+
+
+def _extract_html_links_and_texts(html: str) -> tuple[set[str], set[str]]:
+    collector = _HtmlLinkAndTextCollector()
+    collector.feed(html)
+    return collector.hrefs, collector.texts
 
 
 def _workflow_progress_json(ray_task_id: str = "ray-task-node-1") -> str:
@@ -433,9 +460,10 @@ class TestTargetAwareAdminDashboardLinks:
                 exec_response = admin_client.get(exec_change_url)
             assert exec_response.status_code == 200
             exec_html = exec_response.content.decode("utf-8")
-            assert "https://dash-b.example.com/#/jobs/raysubmit_exec_b" in exec_html
-            assert "[Open in Dashboard (gpu-b)]" in exec_html
-            assert "gpu-a" in exec_html
+            exec_hrefs, exec_texts = _extract_html_links_and_texts(exec_html)
+            assert "https://dash-b.example.com/#/jobs/raysubmit_exec_b" in exec_hrefs
+            assert "[Open in Dashboard (gpu-b)]" in exec_texts
+            assert '["gpu-a","gpu-b"]' in exec_texts
             exec_selects = [
                 q["sql"]
                 for q in exec_queries
@@ -468,8 +496,11 @@ class TestTargetAwareAdminDashboardLinks:
                 attempt_list_response = admin_client.get(attempt_list_url)
             assert attempt_list_response.status_code == 200
             attempt_list_html = attempt_list_response.content.decode("utf-8")
-            assert "https://dash-a.example.com/ray/#/jobs/raysubmit_attempt_a" in attempt_list_html
-            assert "gpu-a: raysubmi..." in attempt_list_html
+            attempt_list_hrefs, attempt_list_texts = _extract_html_links_and_texts(
+                attempt_list_html
+            )
+            assert "https://dash-a.example.com/ray/#/jobs/raysubmit_attempt_a" in attempt_list_hrefs
+            assert "gpu-a: raysubmi..." in attempt_list_texts
             attempt_list_row_selects = [
                 q["sql"]
                 for q in attempt_list_queries
@@ -487,11 +518,14 @@ class TestTargetAwareAdminDashboardLinks:
                 attempt_detail_response = admin_client.get(attempt_change_url)
             assert attempt_detail_response.status_code == 200
             attempt_detail_html = attempt_detail_response.content.decode("utf-8")
-            assert (
-                "https://dash-a.example.com/ray/#/jobs/raysubmit_attempt_a" in attempt_detail_html
+            attempt_detail_hrefs, attempt_detail_texts = _extract_html_links_and_texts(
+                attempt_detail_html
             )
-            assert "[Open in Dashboard (gpu-a)]" in attempt_detail_html
-            assert "http://ray-gpu-a.internal:8265" in attempt_detail_html
+            assert (
+                "https://dash-a.example.com/ray/#/jobs/raysubmit_attempt_a" in attempt_detail_hrefs
+            )
+            assert "[Open in Dashboard (gpu-a)]" in attempt_detail_texts
+            assert "http://ray-gpu-a.internal:8265" in attempt_detail_texts
             attempt_detail_selects = [
                 q["sql"]
                 for q in attempt_detail_queries
