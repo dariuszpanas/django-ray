@@ -788,3 +788,211 @@ def test_cancel_lost_expire_claim_handoff_and_reservation_release_handle_target_
     assert stale_queued.ray_target_key is None
     assert stale_queued.ray_job_id is None
     assert stale_queued.ray_address is None
+
+
+@pytest.mark.django_db
+def test_ray_job_runner_honors_ray_target_pool_and_fails_closed_without_legacy_fallback(
+    settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pooled executions select active pool targets and never fall back to global RAY_ADDRESS."""
+    from django_ray.runner.errors import (
+        RayJobRequestPreparationError,
+        RayJobRequestPreparationRejection,
+    )
+    from django_ray.runner.ray_job import RayJobRunner
+    from django_ray.worker.dispatcher import build_submission_handle, submit_task_to_ray_core
+
+    now = datetime.now(UTC)
+    targets = _two_cluster_targets()
+    settings.DJANGO_RAY = {
+        "RUNNER": "ray_job",
+        "RAY_ADDRESS": "http://legacy-default:8265",
+        "TARGETS": targets,
+    }
+    runner = RayJobRunner(cluster_address="http://legacy-default:8265")
+
+    worker_id = "w-pool-route"
+    TaskWorkerLease.objects.create(
+        worker_id=worker_id,
+        hostname="host",
+        pid=2345,
+        queue_name="default",
+        is_active=True,
+        last_heartbeat_at=now,
+    )
+    stored_env = runtime_env_for_storage(resolve_runtime_env_profile(None), task_id="pool-route-1")
+    execution = RayTaskExecution.objects.create(
+        task_id="pool-route-1",
+        callable_path="tasks.run",
+        state=TaskState.RUNNING,
+        attempt_number=1,
+        execution_generation=1,
+        claimed_by_worker=worker_id,
+        started_at=now,
+        last_heartbeat_at=now,
+        ray_target_pool='["gpu-a","gpu-b"]',
+        ray_target_address=None,
+        args_json="[]",
+        kwargs_json="{}",
+        runtime_env_profile=stored_env.profile,
+        runtime_env_json=stored_env.serialized,
+        runtime_env_hash=stored_env.digest,
+    )
+
+    # First active target in pool is selected (never http://legacy-default:8265).
+    handle = runner.submission_handle(execution)
+    assert handle.ray_address == "https://ray-gpu-a.internal:8265"
+    assert handle.ray_target_key == "gpu-a"
+
+    # Draining gpu-a diverts new selection to active gpu-b.
+    settings.DJANGO_RAY = {
+        "RUNNER": "ray_job",
+        "RAY_ADDRESS": "http://legacy-default:8265",
+        "TARGETS": {
+            "gpu-a": {**targets["gpu-a"], "STATE": "draining"},
+            "gpu-b": {**targets["gpu-b"], "STATE": "active"},
+        },
+    }
+    diverted = runner.submission_handle(execution)
+    assert diverted.ray_address == "https://ray-gpu-b.internal:8265"
+    assert diverted.ray_target_key == "gpu-b"
+
+    # Rejects reserving a handle outside the pool (legacy fallback) or for a draining target.
+    legacy_handle = SubmissionHandle(
+        ray_job_id=runner.submission_id(execution),
+        ray_address="http://legacy-default:8265",
+        submitted_at=now,
+        ray_target_key=None,
+    )
+    with pytest.raises(RayJobRequestPreparationError) as err:
+        runner._reserve_public_submission(
+            execution,
+            legacy_handle,
+            callable_path="tasks.run",
+            args_json="[]",
+            kwargs_json="{}",
+            input_reference=None,
+        )
+    assert err.value.classification is RayJobRequestPreparationRejection.BINDING_MISMATCH
+
+    draining_handle = SubmissionHandle(
+        ray_job_id=runner.submission_id(execution),
+        ray_address="https://ray-gpu-a.internal:8265",
+        submitted_at=now,
+        ray_target_key="gpu-a",
+    )
+    with pytest.raises(RayJobRequestPreparationError) as err:
+        runner._reserve_public_submission(
+            execution,
+            draining_handle,
+            callable_path="tasks.run",
+            args_json="[]",
+            kwargs_json="{}",
+            input_reference=None,
+        )
+    assert err.value.classification is RayJobRequestPreparationRejection.BINDING_MISMATCH
+
+    # Valid active pool handle reserves cleanly and persists ray_target_key + ray_address.
+    assert (
+        runner._reserve_public_submission(
+            execution,
+            diverted,
+            callable_path="tasks.run",
+            args_json="[]",
+            kwargs_json="{}",
+            input_reference=None,
+        )
+        is True
+    )
+    execution.refresh_from_db()
+    assert execution.ray_target_key == "gpu-b"
+    assert execution.ray_address == "https://ray-gpu-b.internal:8265"
+
+    # Even after gpu-b transitions to draining, the already-reserved row stays sticky.
+    settings.DJANGO_RAY = {
+        "RUNNER": "ray_job",
+        "RAY_ADDRESS": "http://legacy-default:8265",
+        "TARGETS": {
+            "gpu-a": {**targets["gpu-a"], "STATE": "draining"},
+            "gpu-b": {**targets["gpu-b"], "STATE": "draining"},
+        },
+    }
+    sticky = runner.submission_handle(execution)
+    assert sticky.ray_address == "https://ray-gpu-b.internal:8265"
+    assert sticky.ray_target_key == "gpu-b"
+    assert (
+        runner._reserve_public_submission(
+            execution,
+            sticky,
+            callable_path="tasks.run",
+            args_json="[]",
+            kwargs_json="{}",
+            input_reference=None,
+        )
+        is False
+    )
+
+    # Unreserved pooled task fails closed when all targets in the pool are draining or corrupted.
+    unreserved = RayTaskExecution.objects.create(
+        task_id="pool-route-all-draining",
+        callable_path="tasks.run",
+        state=TaskState.RUNNING,
+        attempt_number=1,
+        execution_generation=1,
+        claimed_by_worker=worker_id,
+        ray_target_pool='["gpu-a","gpu-b"]',
+        ray_target_address=None,
+    )
+    with pytest.raises(RayJobRequestPreparationError) as err:
+        runner.submission_handle(unreserved)
+    assert err.value.classification is RayJobRequestPreparationRejection.CONFIGURATION
+
+    unreserved.ray_target_pool = "{corrupted"
+    with pytest.raises(RayJobRequestPreparationError) as err:
+        runner.submission_handle(unreserved)
+    assert err.value.classification is RayJobRequestPreparationRejection.CONFIGURATION
+
+    # Reconstructed handles & runner control calls propagate target_key.
+    rebuilt = build_submission_handle(None, execution, execution.ray_job_id or "raysubmit_x")
+    assert rebuilt.ray_target_key == "gpu-b"
+    seen_client_calls: list[tuple[str | None, str | None]] = []
+
+    class _FakeClient:
+        def get_job_info(self, _job_id: str) -> Any:
+            return SimpleNamespace(status="RUNNING", message=None, metadata={})
+
+        def get_job_logs(self, _job_id: str) -> str:
+            return "hello"
+
+        def stop_job(self, _job_id: str) -> bool:
+            return True
+
+    def _capture_get_client(
+        ray_address: str | None = None,
+        *,
+        target_key: str | None = None,
+    ) -> _FakeClient:
+        seen_client_calls.append((ray_address, target_key))
+        return _FakeClient()
+
+    monkeypatch.setattr(runner, "_get_client", _capture_get_client)
+    assert runner.get_status(rebuilt).status.value == "RUNNING"
+    assert runner.get_logs(rebuilt) == "hello"
+    assert runner.cancel(rebuilt) is True
+    assert seen_client_calls == [
+        ("https://ray-gpu-b.internal:8265", "gpu-b"),
+        ("https://ray-gpu-b.internal:8265", "gpu-b"),
+        ("https://ray-gpu-b.internal:8265", "gpu-b"),
+    ]
+
+    # Ray Core dispatcher refuses pooled RAY_TARGETS tasks non-retryably.
+    core_failures: list[dict[str, Any]] = []
+    fake_core_cmd = SimpleNamespace(
+        worker_id=worker_id,
+        _fenced_handle_task_failure=lambda _task, **kwargs: core_failures.append(kwargs),
+    )
+    submit_task_to_ray_core(fake_core_cmd, execution)
+    assert len(core_failures) == 1
+    assert core_failures[0]["retryable"] is False
+    assert "RAY_TARGETS" in core_failures[0]["error_message"]

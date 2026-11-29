@@ -42,7 +42,9 @@ def test_target_pool_and_attempt_provenance_migration_is_additive_reversible_and
     executor.migrate(migrate_from)
     try:
         triggers_before = _existing_trigger_names()
-        assert {"ray_exec_immutable_0019", "ray_attempt_immutable_0019"}.issubset(triggers_before)
+        assert "ray_attempt_immutable_0019" in triggers_before
+        if connection.vendor == "postgresql":
+            assert "ray_exec_immutable_0019" in triggers_before
 
         old_apps = executor.loader.project_state(migrate_from).apps
         old_execution = old_apps.get_model("django_ray", "RayTaskExecution")
@@ -63,11 +65,11 @@ def test_target_pool_and_attempt_provenance_migration_is_additive_reversible_and
             created_at=datetime.now(UTC),
         )
 
-        # Forward migration to 0030.
+        # Forward migration to 0030 must not rebuild tables or drop any trigger.
         executor = MigrationExecutor(connection)
         executor.migrate(migrate_to)
         triggers_after_up = _existing_trigger_names()
-        assert triggers_before.issubset(triggers_after_up)
+        assert triggers_after_up == triggers_before
 
         new_apps = executor.loader.project_state(migrate_to).apps
         new_execution = new_apps.get_model("django_ray", "RayTaskExecution")
@@ -143,7 +145,7 @@ def test_target_pool_and_attempt_provenance_migration_is_additive_reversible_and
         executor = MigrationExecutor(connection)
         executor.migrate(migrate_from)
         triggers_after_down = _existing_trigger_names()
-        assert triggers_before.issubset(triggers_after_down)
+        assert triggers_after_down == triggers_before
 
         reverted_apps = executor.loader.project_state(migrate_from).apps
         reverted_execution = reverted_apps.get_model("django_ray", "RayTaskExecution")

@@ -458,11 +458,13 @@ def prepare_remote_cancellation_for_task(command: Any, task: Any) -> tuple[str, 
     )
 
     ray_address = str(task.ray_address or "")
+    raw_target_key = getattr(task, "ray_target_key", None)
     key = (ray_job_id, ray_address)
     handle = SubmissionHandle(
         ray_job_id=ray_job_id,
         ray_address=ray_address,
         submitted_at=task.started_at or dt.now(UTC),
+        ray_target_key=str(raw_target_key) if raw_target_key is not None else None,
     )
     try:
         from django_ray.runner.ray_job import RayJobRunner
@@ -494,10 +496,12 @@ def request_cancellation_for_task(command: Any, task: Any) -> CancellationOutcom
 
     ray_job_id = str(task.ray_job_id or "")
     ray_address = str(task.ray_address or "")
+    raw_target_key = getattr(task, "ray_target_key", None)
     handle = SubmissionHandle(
         ray_job_id=ray_job_id or f"ray_core:{task.pk}",
         ray_address=ray_address,
         submitted_at=task.started_at or dt.now(UTC),
+        ray_target_key=str(raw_target_key) if raw_target_key is not None else None,
     )
 
     if ray_job_id.startswith("raysubmit_"):

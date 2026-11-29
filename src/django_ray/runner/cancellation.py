@@ -145,12 +145,13 @@ def request_cancellation(
     # Refresh remote handle fields in case the caller held a pre-submission snapshot.
     refreshed = (
         _RayTaskExecution.objects.filter(pk=execution_id)
-        .values_list("ray_job_id", "ray_address", "started_at")
+        .values_list("ray_target_key", "ray_job_id", "ray_address", "started_at")
         .first()
     )
     if refreshed is not None:
-        ray_job_id, ray_address, started = refreshed
+        ray_target_key, ray_job_id, ray_address, started = refreshed
     else:
+        ray_target_key = getattr(task_execution, "ray_target_key", None)
         ray_job_id = task_execution.ray_job_id
         ray_address = task_execution.ray_address
         started = task_execution.started_at
@@ -163,6 +164,7 @@ def request_cancellation(
             ray_job_id=str(ray_job_id),
             ray_address=str(ray_address or ""),
             submitted_at=started if isinstance(started, datetime) else datetime.now(UTC),
+            ray_target_key=str(ray_target_key) if ray_target_key is not None else None,
         )
 
         try:
