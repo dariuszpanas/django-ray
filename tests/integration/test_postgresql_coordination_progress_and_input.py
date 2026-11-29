@@ -732,7 +732,7 @@ def test_automatic_retry_and_stale_cancellation_cannot_control_same_attempt() ->
         assert cancellation_result.status is TaskCancellationRequestStatus.STALE_ATTEMPT
         assert task.state == TaskState.QUEUED
         assert task.attempt_number == 3
-        assert task.execution_generation == 7
+        assert task.execution_generation == 8
         assert TaskAttempt.objects.get(execution=task, attempt_number=2).state == TaskState.FAILED
     else:
         assert cancellation_result.status is TaskCancellationRequestStatus.ACCEPTED

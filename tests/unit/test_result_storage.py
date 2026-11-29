@@ -1953,3 +1953,228 @@ class TestResultReferenceIntegrity:
     ) -> None:
         with pytest.raises(ResultStorageError, match="configuration is invalid"):
             S3ResultStorage(bucket=bucket, prefix=prefix, client=object())
+
+
+def test_external_result_blob_exists_and_fenced_restore(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover external_result_blob_exists across backends and fenced missing-blob restoration."""
+    import os
+
+    import django_ray.result_storage as rs_mod
+    from django_ray.result_storage import external_result_blob_exists
+    from django_ray.worker import fenced_external_result_persistence
+
+    # 1) Filesystem backend: present (refreshes mtime), missing, non-regular, OSError
+    fs_storage = FilesystemResultStorage(tmp_path)
+    fs_ref = fs_storage.store_payload(serialized_payload='{"v":1}')
+    fs_cfg = {"RESULT_STORAGE_FILESYSTEM_PATH": str(tmp_path)}
+    blob_path = fs_storage._path_for_reference(fs_storage._filesystem_reference(fs_ref))
+    old_ts = 1_600_000_000
+    os.utime(blob_path, (old_ts, old_ts))
+    assert external_result_blob_exists(fs_ref, fs_cfg) is True
+    assert blob_path.stat().st_mtime > old_ts
+
+    blob_path.unlink()
+    assert external_result_blob_exists(fs_ref, fs_cfg) is False
+
+    blob_path.mkdir()
+    assert external_result_blob_exists(fs_ref, fs_cfg) is False
+    blob_path.rmdir()
+
+    # 2) Digest reference returns True (no external object to check)
+    digest_ref = f"oversize://sha256/{'a' * 64}?bytes=16"
+    assert external_result_blob_exists(digest_ref, {}) is True
+
+    # 3) S3 backend: present, 404 -> False, transient error -> ResultStorageError, no head_object
+    s3_ref = _object_reference("payload", scheme="s3", bucket="bucket")
+
+    class _NotFoundError(Exception):
+        response = {"Error": {"Code": "404"}}
+
+    monkeypatch.setattr(
+        rs_mod,
+        "get_result_storage_backend_for_reference",
+        lambda _ref, _cfg=None: S3ResultStorage(
+            bucket="bucket",
+            client=SimpleNamespace(head_object=lambda **_kw: {}),
+        ),
+    )
+    assert external_result_blob_exists(s3_ref) is True
+
+    monkeypatch.setattr(
+        rs_mod,
+        "get_result_storage_backend_for_reference",
+        lambda _ref, _cfg=None: S3ResultStorage(
+            bucket="bucket",
+            client=SimpleNamespace(
+                head_object=lambda **_kw: (_ for _ in ()).throw(_NotFoundError("404"))
+            ),
+        ),
+    )
+    assert external_result_blob_exists(s3_ref) is False
+
+    monkeypatch.setattr(
+        rs_mod,
+        "get_result_storage_backend_for_reference",
+        lambda _ref, _cfg=None: S3ResultStorage(
+            bucket="bucket",
+            client=SimpleNamespace(
+                head_object=lambda **_kw: (_ for _ in ()).throw(RuntimeError("s3 down"))
+            ),
+        ),
+    )
+    with pytest.raises(ResultStorageError, match="Failed to verify S3"):
+        external_result_blob_exists(s3_ref)
+
+    monkeypatch.setattr(
+        rs_mod,
+        "get_result_storage_backend_for_reference",
+        lambda _ref, _cfg=None: S3ResultStorage(bucket="bucket", client=SimpleNamespace()),
+    )
+    assert external_result_blob_exists(s3_ref) is True
+
+    # 4) GCS backend: exists True/False, 404 -> False, error -> ResultStorageError, no exists
+    gcs_ref = _object_reference("payload", scheme="gs", bucket="bucket")
+    for blob_obj, expected in (
+        (SimpleNamespace(exists=lambda: True), True),
+        (SimpleNamespace(exists=lambda: False), False),
+        (
+            SimpleNamespace(exists=lambda: (_ for _ in ()).throw(FileNotFoundError("NotFound"))),
+            False,
+        ),
+        (SimpleNamespace(), True),
+    ):
+        monkeypatch.setattr(
+            rs_mod,
+            "get_result_storage_backend_for_reference",
+            lambda _ref, _cfg=None, b=blob_obj: GCSResultStorage(
+                bucket="bucket",
+                client=SimpleNamespace(bucket=lambda _n: SimpleNamespace(blob=lambda _k: b)),
+            ),
+        )
+        assert external_result_blob_exists(gcs_ref) is expected
+
+    monkeypatch.setattr(
+        rs_mod,
+        "get_result_storage_backend_for_reference",
+        lambda _ref, _cfg=None: GCSResultStorage(
+            bucket="bucket",
+            client=SimpleNamespace(
+                bucket=lambda _n: SimpleNamespace(
+                    blob=lambda _k: SimpleNamespace(
+                        exists=lambda: (_ for _ in ()).throw(RuntimeError("gcs down"))
+                    )
+                )
+            ),
+        ),
+    )
+    with pytest.raises(ResultStorageError, match="Failed to verify GCS"):
+        external_result_blob_exists(gcs_ref)
+    monkeypatch.undo()
+
+    # 5) fenced_external_result_persistence: no-op on digest/None, restores evicted blob inside fence
+    restored: list[object] = []
+    dummy_task = SimpleNamespace(pk=1, result_data=None, result_reference=None)
+
+    class _Cmd:
+        def _store_task_result(self, staging: SimpleNamespace, value: object) -> tuple[str, ...]:
+            restored.append(value)
+            staging.result_reference = fs_storage.store_payload(serialized_payload='{"v":1}')
+            return ()
+
+    with fenced_external_result_persistence(
+        _Cmd(), dummy_task, {"v": 1}, result_reference=None, reverify_and_restore=True
+    ) as err:
+        assert err is None
+    with fenced_external_result_persistence(
+        _Cmd(), dummy_task, {"v": 1}, result_reference=digest_ref, reverify_and_restore=True
+    ) as err:
+        assert err is None
+
+    monkeypatch.setattr(rs_mod, "external_result_blob_exists", lambda _r: False)
+    with fenced_external_result_persistence(
+        _Cmd(), dummy_task, {"v": 1}, result_reference=fs_ref, reverify_and_restore=True
+    ) as err:
+        assert err is None
+    assert restored == [{"v": 1}]
+    assert blob_path.exists()
+
+    # Unconfigured backend (ResultStorageError from exists) does not rewrite
+    monkeypatch.setattr(
+        rs_mod,
+        "external_result_blob_exists",
+        lambda _r: (_ for _ in ()).throw(ResultStorageError("unconfigured")),
+    )
+    with fenced_external_result_persistence(
+        _Cmd(), dummy_task, {"v": 2}, result_reference=fs_ref, reverify_and_restore=True
+    ) as err:
+        assert err is None
+    assert restored == [{"v": 1}]
+
+    # Failure during restore surfaces cleanly as yield error
+    class _FailCmd:
+        def _store_task_result(self, _staging: object, _value: object) -> tuple[str, ...]:
+            raise OSError("disk full")
+
+    monkeypatch.setattr(rs_mod, "external_result_blob_exists", lambda _r: False)
+    with fenced_external_result_persistence(
+        _FailCmd(), dummy_task, {"v": 3}, result_reference=fs_ref, reverify_and_restore=True
+    ) as err:
+        assert isinstance(err, OSError)
+
+
+def test_external_result_blob_exists_edge_cases_and_delete_result_reference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import django_ray.result_storage as rs_mod
+    from django_ray.result_storage import (
+        FilesystemResultStorage,
+        ResultStorageError,
+        delete_result_reference,
+        external_result_blob_exists,
+    )
+
+    fs_storage = FilesystemResultStorage(tmp_path)
+    fs_ref = fs_storage.store_payload(serialized_payload='{"k":"v"}')
+    cfg = {
+        "RESULT_STORAGE_BACKEND": "filesystem",
+        "RESULT_STORAGE_FILESYSTEM_PATH": str(tmp_path),
+    }
+
+    # Custom/mocked get_result_storage_backend returns True without filesystem I/O
+    monkeypatch.setattr(rs_mod, "get_result_storage_backend", lambda _c=None: object())
+    assert external_result_blob_exists(fs_ref, cfg) is True
+    monkeypatch.undo()
+
+    # Partial config where get_result_storage_backend raises falls through to ref backend
+    partial_cfg = {
+        "RESULT_STORAGE_BACKEND": "s3",
+        "RESULT_STORAGE_FILESYSTEM_PATH": str(tmp_path),
+    }
+    assert external_result_blob_exists(fs_ref, partial_cfg) is True
+
+    # os.utime failure is tolerated cleanly
+    monkeypatch.setattr(
+        rs_mod.os,
+        "utime",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("ro")),
+    )
+    assert external_result_blob_exists(fs_ref, cfg) is True
+    monkeypatch.undo()
+
+    # stat OSError (not FileNotFoundError) raises ResultStorageError
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("denied")),
+    )
+    with pytest.raises(ResultStorageError, match="Failed to verify filesystem"):
+        external_result_blob_exists(fs_ref, cfg)
+    monkeypatch.undo()
+
+    # delete_result_reference deletes the blob and is idempotent on missing
+    assert delete_result_reference(fs_ref, cfg) is True
+    assert delete_result_reference(fs_ref, cfg) is False
