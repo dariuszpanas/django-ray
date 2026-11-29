@@ -22,6 +22,7 @@ from qualification.application.run_api import ApplicationHttp, ApplicationHttpEr
 from qualification.application.workflow_admin import _protected_diagnostics, observe_admin_contract
 from qualification.application.workflow_browser import (
     BrowserObservationError,
+    BrowserSession,
     observe_rendered_workflow,
 )
 from qualification.application.workflow_display_limit import read_admin_display_limit
@@ -373,11 +374,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         receipt["http_transport_recoveries"] = request.transport_recoveries
         observations = {}
-        for case in workflow_cases():
-            receipt["failed_stage"] = case.name
-            observations[case.name] = execute_case(
-                request, token=read_token(args.token_file), case=case
-            )
+        with BrowserSession():
+            for case in workflow_cases():
+                receipt["failed_stage"] = case.name
+                observations[case.name] = execute_case(
+                    request, token=read_token(args.token_file), case=case
+                )
         receipt["failed_stage"] = "collector-pressure"
         pressure = verify_deployed_pressure()
         receipt.update(

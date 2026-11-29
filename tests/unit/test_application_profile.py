@@ -172,7 +172,7 @@ def test_profile_uses_public_foreground_cleanup_configuration():
             assert resource["spec"]["storageClassName"] == "($values.storageClass)"
 
 
-@pytest.mark.parametrize("profile, expected_cpu", [("standard", 2800), ("constrained-ray", 2150)])
+@pytest.mark.parametrize("profile, expected_cpu", [("standard", 3400), ("constrained-ray", 2750)])
 def test_profile_bounds_source_inventory_including_init(profile, expected_cpu):
     # Compare a conservative sum of unique resources, not just concurrent Jobs.
     cpu, memory, scratch, pods, storage = 0, 0, 0, 0, 0

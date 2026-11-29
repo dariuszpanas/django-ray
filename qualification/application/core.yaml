@@ -845,11 +845,11 @@ spec:
                   image: ($values.applicationImage)
                   resources:
                     requests:
-                      cpu: 200m
+                      cpu: 500m
                       memory: 512Mi
                       ephemeral-storage: 256Mi
                     limits:
-                      cpu: 200m
+                      cpu: 500m
                       memory: 512Mi
                       ephemeral-storage: 256Mi
                   securityContext:
@@ -1267,11 +1267,11 @@ spec:
                   image: ($values.applicationImage)
                   resources:
                     requests:
-                      cpu: 200m
+                      cpu: 500m
                       memory: 512Mi
                       ephemeral-storage: 256Mi
                     limits:
-                      cpu: 200m
+                      cpu: 500m
                       memory: 512Mi
                       ephemeral-storage: 256Mi
                   securityContext:

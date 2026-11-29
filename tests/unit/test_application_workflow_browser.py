@@ -481,3 +481,242 @@ def test_unrelated_asset_keeps_existing_browser_routing():
         route, ApplicationHttp("http://django-web:8000"), {}, set()
     )
     route.fulfill.assert_not_called()
+
+
+def _expected_browser_result(*, policy: str = "full", attempts: int = 1) -> dict:
+    return {
+        "status": "passed",
+        "attempts_rendered": attempts,
+        "policy": policy,
+        "javascript_errors": 0,
+        "admin_assets": browser.asset_identities(browser.source_admin_assets()),
+    }
+
+
+def test_browser_session_reuses_single_batch_subprocess_and_kills_on_exit(monkeypatch):
+    responses = io.BytesIO(
+        (json.dumps(_expected_browser_result(), sort_keys=True) + "\n").encode() * 2
+    )
+    stdin = io.BytesIO()
+    process = Mock(pid=4321, stdin=stdin, stdout=responses)
+    process.poll.return_value = None
+    launch = Mock(return_value=process)
+    cleanup = Mock()
+    monkeypatch.setattr(browser.subprocess, "Popen", launch)
+    monkeypatch.setattr(browser.os, "killpg", cleanup, raising=False)
+    monkeypatch.setattr(browser.signal, "SIGKILL", 9, raising=False)
+
+    http = ApplicationHttp("http://django-web:8000")
+    obs = [{"state": "SUCCEEDED", "counts": {"nodes": 8, "edges": 8}}]
+    with browser.BrowserSession() as session:
+        first = browser.observe_rendered_workflow(
+            http, execution_pk=11, policy="full", observations=obs, admin_cookie="sessionid=a"
+        )
+        second = browser.observe_rendered_workflow(
+            http, execution_pk=12, policy="full", observations=obs, admin_cookie="sessionid=b"
+        )
+        assert session._packets == 2
+
+    assert first == second == _expected_browser_result()
+    launch.assert_called_once()
+    assert launch.call_args.args[0] == [
+        browser.BROWSER_PYTHON,
+        "-m",
+        "qualification.application.workflow_browser",
+        "--batch",
+    ]
+    assert launch.call_args.kwargs["start_new_session"] is True
+    assert launch.call_args.kwargs["bufsize"] == 0
+    cleanup.assert_called_once_with(4321, 9)
+    assert process.wait.call_count >= 1
+    assert browser._ACTIVE_BROWSER_SESSION.get() is None
+
+
+def test_browser_session_lazy_noop_when_unused(monkeypatch):
+    launch = Mock(side_effect=AssertionError("must not spawn unused browser"))
+    monkeypatch.setattr(browser.subprocess, "Popen", launch)
+    with browser.BrowserSession():
+        pass
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_limit", [0, -1, 33, True])
+def test_browser_session_rejects_invalid_packet_limit(bad_limit):
+    with pytest.raises(ValueError, match="packet limit"):
+        browser.BrowserSession(max_packets=bad_limit)
+
+
+def test_browser_session_enforces_packet_limit_and_closed_guard(monkeypatch):
+    responses = io.BytesIO((json.dumps(_expected_browser_result(), sort_keys=True) + "\n").encode())
+    process = Mock(pid=2222, stdin=io.BytesIO(), stdout=responses)
+    process.poll.return_value = None
+    monkeypatch.setattr(browser.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(browser.os, "killpg", Mock(), raising=False)
+    monkeypatch.setattr(browser.signal, "SIGKILL", 9, raising=False)
+
+    http = ApplicationHttp("http://django-web:8000")
+    obs = [{"state": "SUCCEEDED", "counts": {"nodes": 8, "edges": 8}}]
+    session = browser.BrowserSession(max_packets=1)
+    with session:
+        session.observe(
+            http, execution_pk=1, policy="full", observations=obs, admin_cookie="sessionid=a"
+        )
+        with pytest.raises(ValueError, match="packet bound"):
+            session.observe(
+                http, execution_pk=2, policy="full", observations=obs, admin_cookie="sessionid=b"
+            )
+    with pytest.raises(ValueError, match="closed"):
+        session.observe(
+            http, execution_pk=3, policy="full", observations=obs, admin_cookie="sessionid=c"
+        )
+
+
+@pytest.mark.parametrize(
+    "raw_response,expected_line",
+    [
+        (b"", None),
+        (b'{"line": 42, "status": "failed"}\n', 42),
+        (b'{"line": 42, "status": "failed"}', 42),
+        (b'{"status": "passed"}\n', None),
+        (b"x" * (browser.MAX_RESPONSE_BYTES + 2) + b"\n", None),
+    ],
+)
+def test_browser_session_kills_child_on_error_response(monkeypatch, raw_response, expected_line):
+    process = Mock(pid=5555, stdin=io.BytesIO(), stdout=io.BytesIO(raw_response))
+    process.poll.return_value = None
+    cleanup = Mock()
+    monkeypatch.setattr(browser.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(browser.os, "killpg", cleanup, raising=False)
+    monkeypatch.setattr(browser.signal, "SIGKILL", 9, raising=False)
+
+    http = ApplicationHttp("http://django-web:8000")
+    obs = [{"state": "SUCCEEDED", "counts": {"nodes": 8, "edges": 8}}]
+    with browser.BrowserSession() as session:
+        with pytest.raises(browser.BrowserObservationError) as exc_info:
+            session.observe(
+                http, execution_pk=1, policy="full", observations=obs, admin_cookie="sessionid=a"
+            )
+        assert exc_info.value.line == expected_line
+        assert session._process is None
+    cleanup.assert_called_once_with(5555, 9)
+
+
+def test_browser_session_kills_child_on_timeout_and_missing_pipes(monkeypatch):
+    process = Mock(pid=6666, stdin=io.BytesIO(), stdout=io.BytesIO())
+    process.poll.return_value = None
+    cleanup = Mock()
+    monkeypatch.setattr(browser.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(browser.os, "killpg", cleanup, raising=False)
+    monkeypatch.setattr(browser.signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(browser, "_read_bounded_line", Mock(side_effect=TimeoutError("stalled")))
+
+    http = ApplicationHttp("http://django-web:8000")
+    obs = [{"state": "SUCCEEDED", "counts": {"nodes": 8, "edges": 8}}]
+    with browser.BrowserSession() as session:
+        with pytest.raises(browser.BrowserObservationError):
+            session.observe(
+                http, execution_pk=1, policy="full", observations=obs, admin_cookie="sessionid=a"
+            )
+    cleanup.assert_called_once_with(6666, 9)
+
+    broken = Mock(pid=6667, stdin=None, stdout=None)
+    broken.poll.return_value = None
+    monkeypatch.setattr(browser.subprocess, "Popen", Mock(return_value=broken))
+    with browser.BrowserSession() as session:
+        with pytest.raises(browser.BrowserObservationError):
+            session.observe(
+                http, execution_pk=1, policy="full", observations=obs, admin_cookie="sessionid=a"
+            )
+
+
+def test_serve_batch_isolates_each_packet_in_fresh_context(monkeypatch):
+    created_contexts = []
+
+    class FakeBrowser:
+        def __init__(self):
+            self.closed = False
+
+        def new_context(self, **_kwargs):
+            ctx = Mock()
+            created_contexts.append(ctx)
+            return ctx
+
+        def close(self):
+            self.closed = True
+
+    fake_browser = FakeBrowser()
+    fake_api = Mock()
+    fake_api.chromium.launch.return_value = fake_browser
+    fake_pw = Mock()
+    fake_pw.sync_playwright.return_value = MagicMock(
+        __enter__=Mock(return_value=fake_api), __exit__=Mock(return_value=False)
+    )
+    monkeypatch.setattr(browser.importlib, "import_module", lambda _name: fake_pw)
+
+    def fake_render(b, pkt, *, assets=None):
+        ctx = b.new_context()
+        try:
+            assert assets is not None
+            return _expected_browser_result(policy=pkt["policy"])
+        finally:
+            ctx.close()
+
+    monkeypatch.setattr(browser, "_render_in_browser", fake_render)
+    p1 = packet()
+    p2 = {**packet(), "execution_pk": 99}
+    stdin = io.BytesIO((json.dumps(p1) + "\n" + json.dumps(p2) + "\n").encode())
+    stdout = io.BytesIO()
+    assert browser.serve_batch(stdin=stdin, stdout=stdout) == 0
+    lines = stdout.getvalue().splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[0]) == _expected_browser_result()
+    assert json.loads(lines[1]) == _expected_browser_result()
+    fake_api.chromium.launch.assert_called_once_with(headless=True)
+    assert len(created_contexts) == 2
+    assert all(ctx.close.call_count == 1 for ctx in created_contexts)
+    assert fake_browser.closed is True
+
+
+@pytest.mark.parametrize(
+    "raw_input,max_packets",
+    [
+        (json.dumps(packet()).encode(), 32),
+        ((json.dumps(packet()) + "\n").encode() * 2, 1),
+        (b"{" + b" " * (browser.MAX_PACKET_BYTES + 5) + b"}\n", 32),
+    ],
+)
+def test_serve_batch_fails_closed_on_protocol_or_limit_violation(
+    monkeypatch, raw_input, max_packets
+):
+    fake_browser = Mock()
+    fake_api = Mock()
+    fake_api.chromium.launch.return_value = fake_browser
+    fake_pw = Mock()
+    fake_pw.sync_playwright.return_value = MagicMock(
+        __enter__=Mock(return_value=fake_api), __exit__=Mock(return_value=False)
+    )
+    monkeypatch.setattr(browser.importlib, "import_module", lambda _name: fake_pw)
+    monkeypatch.setattr(
+        browser,
+        "_render_in_browser",
+        lambda _b, _p, *, assets=None: _expected_browser_result(),
+    )
+    stdout = io.BytesIO()
+    assert (
+        browser.serve_batch(stdin=io.BytesIO(raw_input), stdout=stdout, max_packets=max_packets)
+        == 1
+    )
+    last = json.loads(stdout.getvalue().splitlines()[-1])
+    assert last["status"] == "failed"
+    assert isinstance(last["line"], int)
+    fake_browser.close.assert_called_once()
+
+
+def test_main_dispatches_batch_and_rejects_unknown_flags(monkeypatch, capsys):
+    serve = Mock(return_value=0)
+    monkeypatch.setattr(browser, "serve_batch", serve)
+    assert browser.main(["--batch"]) == 0
+    serve.assert_called_once_with()
+
+    assert browser.main(["--bogus"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"line": None, "status": "failed"}
