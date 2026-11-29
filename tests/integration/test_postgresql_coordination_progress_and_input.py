@@ -397,6 +397,8 @@ def test_postgresql_lifecycle_locks_exclude_oversized_unrelated_payloads() -> No
             "workflow_progress_summary_json",
             "queue_timeout_seconds",
             "ray_target_address",
+            "ray_target_pool",
+            "ray_target_key",
             "ray_job_id",
             "ray_address",
             "runtime_env_profile",
@@ -495,6 +497,9 @@ def test_postgresql_lifecycle_locks_exclude_oversized_unrelated_payloads() -> No
             "execution_protocol_version",
             "managed_with_django_ray_version",
             "executor_django_ray_version",
+            "ray_target_key",
+            "ray_job_id",
+            "ray_address",
         },
     ]
     assert "FOR UPDATE" in queued_cancellation_projections[0][1].upper()
