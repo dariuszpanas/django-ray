@@ -627,8 +627,12 @@ def test_sqlite_active_binding_writer_cannot_partially_reverse_schema() -> None:
             writer.result(timeout=20)
 
         assert outcome in {"writer-locked", "history-refused"}
-        execution = RayTaskExecution.objects.get(task_id="binding-concurrent-writer")
-        assert RayTaskTargetBinding.objects.filter(pk=execution.pk).exists()
+        execution_pk = (
+            RayTaskExecution.objects.filter(task_id="binding-concurrent-writer")
+            .values_list("pk", flat=True)
+            .get()
+        )
+        assert RayTaskTargetBinding.objects.filter(pk=execution_pk).exists()
         assert RayTaskTargetBinding._meta.db_table in connection.introspection.table_names()
         assert _SQLITE_TRIGGERS <= _database_trigger_names()
     finally:
@@ -707,8 +711,12 @@ def test_postgresql_binding_writer_serializes_before_reverse_guard() -> None:
             writer.result(timeout=20)
             assert reverse.result(timeout=20) == "history-refused"
 
-        execution = RayTaskExecution.objects.get(task_id="binding-concurrent-writer")
-        assert RayTaskTargetBinding.objects.filter(pk=execution.pk).exists()
+        execution_pk = (
+            RayTaskExecution.objects.filter(task_id="binding-concurrent-writer")
+            .values_list("pk", flat=True)
+            .get()
+        )
+        assert RayTaskTargetBinding.objects.filter(pk=execution_pk).exists()
         assert RayTaskTargetBinding._meta.db_table in connection.introspection.table_names()
         assert {_POSTGRESQL_TRIGGER} <= _database_trigger_names()
     finally:
