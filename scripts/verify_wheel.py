@@ -154,6 +154,7 @@ EXPECTED_FILES = {
     "django_ray/worker_readiness.py",
     "django_ray/runner/ray_core.py",
     "django_ray/runner/ray_job.py",
+    "django_ray/runner/target_pool.py",
     "django_ray/runtime/entrypoint.py",
     "django_ray/runtime/remote.py",
 }

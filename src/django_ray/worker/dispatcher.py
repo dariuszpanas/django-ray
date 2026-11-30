@@ -2148,6 +2148,427 @@ def fenced_release_ray_job_request_reservation(
         )
 
 
+def _invoke_submit_durable(
+    runner: Any,
+    task: Any,
+    *,
+    ray_options: dict[str, Any],
+    wrap_pre_submit_target_error: bool,
+) -> SubmissionHandle:
+    kwargs: dict[str, Any] = {"task_execution": task}
+    if ray_options and _callable_accepts_kwarg(runner.submit_durable, "ray_options"):
+        kwargs["ray_options"] = ray_options
+    if wrap_pre_submit_target_error and _callable_accepts_kwarg(
+        runner.submit_durable, "_wrap_pre_submit_target_error"
+    ):
+        kwargs["_wrap_pre_submit_target_error"] = True
+    return cast(SubmissionHandle, runner.submit_durable(**kwargs))
+
+
+def _release_pre_submit_reservation_or_handle_loss(
+    command: Any,
+    task: Any,
+    runner: Any,
+    reserved_handle: SubmissionHandle,
+    *,
+    expected_worker_id: str | None,
+    expected_attempt_number: int,
+    expected_execution_generation: int,
+) -> bool:
+    """Release an exact pre-submit reservation or hand off confirmation loss."""
+    try:
+        released = fenced_release_ray_job_request_reservation(
+            command,
+            task,
+            reserved_handle,
+            expected_reference=task.ray_job_request_reference,
+        )
+    except Exception as release_exc:
+        command._handle_ray_job_confirmation_loss(
+            task,
+            runner,
+            reserved_handle,
+            expected_worker_id=expected_worker_id,
+            expected_attempt_number=expected_attempt_number,
+            expected_execution_generation=expected_execution_generation,
+            detail=materialize_exception_text(release_exc),
+        )
+        return False
+    if not released:
+        command._handle_ray_job_confirmation_loss(
+            task,
+            runner,
+            reserved_handle,
+            expected_worker_id=expected_worker_id,
+            expected_attempt_number=expected_attempt_number,
+            expected_execution_generation=expected_execution_generation,
+            detail="the pre-submit reservation release did not match",
+        )
+        return False
+    command.active_tasks.pop(task.pk, None)
+    command.active_task_identities.pop(task.pk, None)
+    return True
+
+
+def _submit_pooled_task_to_ray(
+    command: Any,
+    task: Any,
+    runner: Any,
+    *,
+    expected_worker_id: str | None,
+    expected_attempt_number: int,
+    expected_execution_generation: int,
+) -> None:
+    """Submit an unreserved pooled task with same-attempt pre-submit failover."""
+    from django_ray.conf.targets import parse_targets_config
+    from django_ray.runner import (
+        RayJobPreSubmitTargetError,
+        RayJobRequestPreparationError,
+        RayJobRequestPreparationRejection,
+        RayJobSubmissionUncertainError,
+    )
+    from django_ray.runner.target_pool import (
+        get_default_target_pool_selector,
+        target_failover_settings,
+    )
+    from django_ray.workflow.plans import WorkflowPlanMismatchError
+
+    get_settings_fn = command_dep(command, "get_settings", default_get_settings)
+    time_mod = command_dep(command, "time", stdlib_time)
+    selector = get_default_target_pool_selector()
+
+    try:
+        config = get_settings_fn()
+        cooldown_seconds, _max_candidates, budget_seconds = target_failover_settings(config)
+        candidates = runner.candidate_submission_handles(task, claim_probe=True)
+    except RayJobRequestPreparationError as exc:
+        command._fenced_handle_task_failure(
+            task,
+            error_message=str(exc),
+            error_traceback=None,
+            exception_type=safe_exception_type_name(exc),
+            retryable=(False if exc.requires_nonretryable_disposition else None),
+            expected_claimed_by_worker=expected_worker_id,
+            expected_attempt_number=expected_attempt_number,
+            expected_execution_generation=expected_execution_generation,
+        )
+        return
+    except Exception as exc:
+        command._fenced_handle_task_failure(
+            task,
+            error_message=(
+                "Failed to reserve Ray Job submission identity: "
+                f"{materialize_exception_message(exc)}"
+            ),
+            error_traceback=(
+                None if isinstance(exc, RuntimeEnvSnapshotError) else traceback.format_exc()
+            ),
+            exception_type=safe_exception_type_name(exc),
+            retryable=(
+                False
+                if isinstance(exc, (RuntimeEnvSnapshotError, WorkflowPlanMismatchError))
+                else None
+            ),
+            expected_claimed_by_worker=expected_worker_id,
+            expected_attempt_number=expected_attempt_number,
+            expected_execution_generation=expected_execution_generation,
+        )
+        return
+
+    deadline = time_mod.monotonic() + budget_seconds
+    settled: set[tuple[str, str]] = set()
+    last_transport_error: Exception | None = None
+
+    try:
+        for idx, candidate in enumerate(candidates):
+            if idx > 0:
+                if command.shutdown_requested or command.lease_ownership_lost:
+                    return
+                if time_mod.monotonic() >= deadline:
+                    break
+                try:
+                    live_targets = parse_targets_config(get_settings_fn())
+                except ImproperlyConfigured:
+                    cfg_error = RayJobRequestPreparationError(
+                        RayJobRequestPreparationRejection.CONFIGURATION
+                    )
+                    command._fenced_handle_task_failure(
+                        task,
+                        error_message=str(cfg_error),
+                        error_traceback=None,
+                        exception_type=safe_exception_type_name(cfg_error),
+                        retryable=False,
+                        expected_claimed_by_worker=expected_worker_id,
+                        expected_attempt_number=expected_attempt_number,
+                        expected_execution_generation=expected_execution_generation,
+                    )
+                    return
+                live_target = live_targets.get(candidate.target_key)
+                if (
+                    live_target is None
+                    or live_target.state != "active"
+                    or live_target.ray_address != candidate.handle.ray_address
+                ):
+                    continue
+
+            reserved_handle = candidate.handle
+            try:
+                reserved = command._fenced_persist_submission_tracking(
+                    task,
+                    reserved_handle,
+                    expected_worker_id=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                    expected_ray_job_id=None,
+                )
+            except Exception as exc:
+                command._fenced_handle_task_failure(
+                    task,
+                    error_message=(
+                        "Failed to reserve Ray Job submission identity: "
+                        f"{materialize_exception_message(exc)}"
+                    ),
+                    error_traceback=traceback.format_exc(),
+                    exception_type=safe_exception_type_name(exc),
+                    retryable=None,
+                    expected_claimed_by_worker=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                )
+                return
+
+            if not reserved:
+                return
+
+            command.active_tasks[task.pk] = reserved_handle.ray_job_id
+            command.active_task_identities[task.pk] = (
+                expected_attempt_number,
+                expected_execution_generation,
+            )
+
+            ray_options = _apply_task_contract_for_dispatch(command, task)
+            try:
+                handle = _invoke_submit_durable(
+                    runner,
+                    task,
+                    ray_options=ray_options,
+                    wrap_pre_submit_target_error=True,
+                )
+            except RayJobSubmissionUncertainError as exc:
+                try:
+                    still_reserved = command._fenced_persist_submission_tracking(
+                        task,
+                        reserved_handle,
+                        expected_worker_id=expected_worker_id,
+                        expected_attempt_number=expected_attempt_number,
+                        expected_execution_generation=expected_execution_generation,
+                        expected_ray_job_id=reserved_handle.ray_job_id,
+                    )
+                except Exception as tracking_exc:
+                    command._handle_ray_job_confirmation_loss(
+                        task,
+                        runner,
+                        reserved_handle,
+                        expected_worker_id=expected_worker_id,
+                        expected_attempt_number=expected_attempt_number,
+                        expected_execution_generation=expected_execution_generation,
+                        detail=materialize_exception_text(tracking_exc),
+                    )
+                    return
+                if not still_reserved:
+                    command._handle_ray_job_confirmation_loss(
+                        task,
+                        runner,
+                        reserved_handle,
+                        expected_worker_id=expected_worker_id,
+                        expected_attempt_number=expected_attempt_number,
+                        expected_execution_generation=expected_execution_generation,
+                        detail="the reservation confirmation lost its compare-and-swap",
+                    )
+                    return
+                command.stdout.write(
+                    command.style.WARNING(
+                        f"  Task {task.pk} submission acceptance is uncertain; "
+                        f"retaining exact Ray job {exc.submission_id} for reconciliation"
+                    )
+                )
+                return
+            except RayJobPreSubmitTargetError as exc:
+                if not _release_pre_submit_reservation_or_handle_loss(
+                    command,
+                    task,
+                    runner,
+                    reserved_handle,
+                    expected_worker_id=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                ):
+                    return
+                selector.record_failure(
+                    candidate.target_key,
+                    candidate.canonical_ray_address,
+                    cooldown_seconds=cooldown_seconds,
+                )
+                settled.add((candidate.target_key, candidate.canonical_ray_address))
+                last_transport_error = exc.cause
+                if idx + 1 < len(candidates):
+                    command.stdout.write(
+                        command.style.WARNING(
+                            f"  Task {task.pk} pre-submit target {candidate.target_key!r} "
+                            f"failed ({materialize_exception_message(exc.cause)}); "
+                            "failing over to next active target in pool"
+                        )
+                    )
+                continue
+            except RayJobRequestPreparationError as exc:
+                if not _release_pre_submit_reservation_or_handle_loss(
+                    command,
+                    task,
+                    runner,
+                    reserved_handle,
+                    expected_worker_id=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                ):
+                    return
+                command._fenced_handle_task_failure(
+                    task,
+                    error_message=str(exc),
+                    error_traceback=None,
+                    exception_type=safe_exception_type_name(exc),
+                    retryable=(False if exc.requires_nonretryable_disposition else None),
+                    expected_claimed_by_worker=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                )
+                return
+            except Exception as exc:
+                if not _release_pre_submit_reservation_or_handle_loss(
+                    command,
+                    task,
+                    runner,
+                    reserved_handle,
+                    expected_worker_id=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                ):
+                    return
+                command._fenced_handle_task_failure(
+                    task,
+                    error_message=f"Failed to submit to Ray: {materialize_exception_message(exc)}",
+                    error_traceback=(
+                        None if isinstance(exc, RuntimeEnvSnapshotError) else traceback.format_exc()
+                    ),
+                    exception_type=safe_exception_type_name(exc),
+                    retryable=(
+                        False
+                        if isinstance(exc, (RuntimeEnvSnapshotError, WorkflowPlanMismatchError))
+                        else None
+                    ),
+                    expected_claimed_by_worker=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                )
+                return
+
+            if (
+                handle.ray_job_id != reserved_handle.ray_job_id
+                or handle.ray_address != reserved_handle.ray_address
+                or handle.ray_target_key != reserved_handle.ray_target_key
+            ):
+                command._handle_mismatched_ray_job_submission(
+                    task,
+                    runner,
+                    reserved_handle,
+                    handle,
+                    error_message=(
+                        "Ray Job runner returned a handle that differs from the "
+                        "durably reserved submission identity"
+                    ),
+                    exception_type="RayJobSubmissionIdentityError",
+                    expected_worker_id=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                )
+                return
+
+            try:
+                still_reserved = command._fenced_persist_submission_tracking(
+                    task,
+                    handle,
+                    expected_worker_id=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                    expected_ray_job_id=reserved_handle.ray_job_id,
+                )
+            except Exception as exc:
+                command._handle_ray_job_confirmation_loss(
+                    task,
+                    runner,
+                    handle,
+                    expected_worker_id=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                    detail=materialize_exception_text(exc),
+                )
+                return
+            if not still_reserved:
+                command._handle_ray_job_confirmation_loss(
+                    task,
+                    runner,
+                    handle,
+                    expected_worker_id=expected_worker_id,
+                    expected_attempt_number=expected_attempt_number,
+                    expected_execution_generation=expected_execution_generation,
+                    detail="the post-submit confirmation lost its compare-and-swap",
+                )
+                return
+
+            selector.record_success(candidate.target_key, candidate.canonical_ray_address)
+            settled.add((candidate.target_key, candidate.canonical_ray_address))
+            command.stdout.write(
+                command.style.SUCCESS(
+                    f"  Task {task.pk} submitted as Ray job {handle.ray_job_id} "
+                    f"(target {candidate.target_key})"
+                )
+            )
+            return
+
+        if last_transport_error is not None:
+            command._fenced_handle_task_failure(
+                task,
+                error_message=(
+                    f"Failed to submit to Ray: {materialize_exception_message(last_transport_error)}"
+                ),
+                error_traceback=None,
+                exception_type=safe_exception_type_name(last_transport_error),
+                retryable=None,
+                expected_claimed_by_worker=expected_worker_id,
+                expected_attempt_number=expected_attempt_number,
+                expected_execution_generation=expected_execution_generation,
+            )
+            return
+
+        cfg_error = RayJobRequestPreparationError(RayJobRequestPreparationRejection.CONFIGURATION)
+        command._fenced_handle_task_failure(
+            task,
+            error_message=str(cfg_error),
+            error_traceback=None,
+            exception_type=safe_exception_type_name(cfg_error),
+            retryable=False,
+            expected_claimed_by_worker=expected_worker_id,
+            expected_attempt_number=expected_attempt_number,
+            expected_execution_generation=expected_execution_generation,
+        )
+    finally:
+        for candidate in candidates:
+            if (
+                candidate.is_probe
+                and (candidate.target_key, candidate.canonical_ray_address) not in settled
+            ):
+                selector.release_probe(candidate.target_key, candidate.canonical_ray_address)
+
+
 def submit_task_to_ray(command: Any, task: Any) -> None:
     """Submit a task to Ray via the Ray Job Submission API."""
     from django_ray.runner import (
@@ -2190,6 +2611,22 @@ def submit_task_to_ray(command: Any, task: Any) -> None:
                 else None
             ),
             expected_claimed_by_worker=expected_worker_id,
+            expected_attempt_number=expected_attempt_number,
+            expected_execution_generation=expected_execution_generation,
+        )
+        return
+
+    if (
+        bool(getattr(task, "ray_target_pool", None))
+        and not expected_ray_job_id
+        and not getattr(task, "ray_address", None)
+        and callable(getattr(runner, "candidate_submission_handles", None))
+    ):
+        _submit_pooled_task_to_ray(
+            command,
+            task,
+            runner,
+            expected_worker_id=expected_worker_id,
             expected_attempt_number=expected_attempt_number,
             expected_execution_generation=expected_execution_generation,
         )
@@ -2389,6 +2826,7 @@ def submit_task_to_ray(command: Any, task: Any) -> None:
     if (
         handle.ray_job_id != reserved_handle.ray_job_id
         or handle.ray_address != reserved_handle.ray_address
+        or handle.ray_target_key != reserved_handle.ray_target_key
     ):
         command._handle_mismatched_ray_job_submission(
             task,

@@ -6,8 +6,10 @@ import json
 import logging
 import math
 import threading
+import time
 from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -46,9 +48,15 @@ from django_ray.redaction import materialize_exception_message, materialize_exce
 from django_ray.runner.base import BaseRunner, JobInfo, JobStatus, SubmissionHandle
 from django_ray.runner.cancellation import CancellationOutcome, CancellationOutcomeStatus
 from django_ray.runner.errors import (
+    RayJobPreSubmitTargetError,
     RayJobRequestPreparationError,
     RayJobRequestPreparationRejection,
     RayJobSubmissionUncertainError,
+)
+from django_ray.runner.target_pool import (
+    get_default_target_pool_selector,
+    is_failover_eligible_pre_submit_error,
+    target_failover_settings,
 )
 from django_ray.runtime.runtime_env import (
     normalize_runtime_env,
@@ -479,6 +487,7 @@ def _address_pinned_job_client(
     enforce_allowlist: bool = True,
     extra_allowed: Iterable[str] = (),
     use_cache: bool = True,
+    verify_connection: bool = False,
 ) -> Any:
     """Build or reuse a JobSubmissionClient whose explicit address cannot be overridden.
 
@@ -568,8 +577,23 @@ def _address_pinned_job_client(
     if can_pool:
         with _JOB_CLIENT_POOL_LOCK:
             cached = _JOB_CLIENT_POOL.get(pool_key)
-            if cached is not None:
-                return cached
+        if cached is not None:
+            if verify_connection:
+                try:
+                    with _bounded_control_requests(cached):
+                        cached._check_connection_and_version(
+                            min_version="2.0",
+                            version_error_message=(
+                                f"Client Ray version {cached._client_ray_version} is not "
+                                "compatible with the Ray cluster. Please ensure the cluster "
+                                "is running Ray 2.0 or higher or downgrade the client Ray "
+                                "version."
+                            ),
+                        )
+                except Exception:
+                    _evict_job_client(cached)
+                    raise
+            return cached
 
     client = _BoundedJobSubmissionClient.__new__(_BoundedJobSubmissionClient)
     client._client_ray_version = ray.__version__
@@ -664,6 +688,16 @@ def _resolve_ray_task_contract(callable_path: str) -> Any | None:
     return get_ray_task_contract(resolved_task)
 
 
+@dataclass(frozen=True, slots=True)
+class PoolCandidateSubmission:
+    """One prioritized, circuit-breaker-checked candidate submission handle."""
+
+    handle: SubmissionHandle
+    target_key: str
+    canonical_ray_address: str
+    is_probe: bool = False
+
+
 class RayJobRunner(BaseRunner):
     """Runner that uses Ray Job Submission API."""
 
@@ -696,6 +730,7 @@ class RayJobRunner(BaseRunner):
         ray_address: str | None = None,
         *,
         target_key: str | None = None,
+        verify_connection: bool = False,
     ) -> Any:
         """Get a Ray JobSubmissionClient for the requested cluster.
 
@@ -710,6 +745,7 @@ class RayJobRunner(BaseRunner):
             target_key=target_key,
             enforce_allowlist=True,
             extra_allowed=self._extra_allowed_addresses,
+            verify_connection=verify_connection,
         )
 
     @staticmethod
@@ -732,6 +768,53 @@ class RayJobRunner(BaseRunner):
             ) from error
         return f"{STRICT_RAY_JOB_REQUEST_REFERENCE_SUBMISSION_ID_PREFIX}{digest}"
 
+    def candidate_submission_handles(
+        self,
+        task_execution: RayTaskExecution,
+        *,
+        claim_probe: bool = True,
+    ) -> list[PoolCandidateSubmission]:
+        """Return ordered active pool candidates for an unreserved pooled execution."""
+        raw_pool = getattr(task_execution, "ray_target_pool", None)
+        if not raw_pool:
+            raise RayJobRequestPreparationError(RayJobRequestPreparationRejection.CONFIGURATION)
+        try:
+            pool_keys = decode_target_pool(raw_pool)
+            config = get_settings()
+            configured_targets = parse_targets_config(config)
+        except (ImproperlyConfigured, ValueError) as error:
+            raise RayJobRequestPreparationError(
+                RayJobRequestPreparationRejection.CONFIGURATION
+            ) from error
+        submission_id = self.submission_id(task_execution)
+        cooldown_seconds, max_candidates, _budget_seconds = target_failover_settings(config)
+        selector = get_default_target_pool_selector()
+        selected = selector.select_candidates(
+            pool_keys,
+            configured_targets,
+            max_candidates=max_candidates,
+            claim_probe=claim_probe,
+            probe_ttl_seconds=max(cooldown_seconds, 30.0),
+        )
+        if not selected:
+            raise RayJobRequestPreparationError(RayJobRequestPreparationRejection.CONFIGURATION)
+
+        submitted_at = datetime.now(UTC)
+        return [
+            PoolCandidateSubmission(
+                handle=SubmissionHandle(
+                    ray_job_id=submission_id,
+                    ray_address=candidate.target.ray_address,
+                    submitted_at=submitted_at,
+                    ray_target_key=candidate.target.key,
+                ),
+                target_key=candidate.target.key,
+                canonical_ray_address=candidate.target.canonical_ray_address,
+                is_probe=candidate.is_probe,
+            )
+            for candidate in selected
+        ]
+
     def _resolve_target_for_execution(
         self,
         task_execution: RayTaskExecution,
@@ -748,15 +831,21 @@ class RayJobRunner(BaseRunner):
                 )
             try:
                 pool_keys = decode_target_pool(raw_pool)
-                configured_targets = parse_targets_config(get_settings())
+                config = get_settings()
+                configured_targets = parse_targets_config(config)
             except (ImproperlyConfigured, ValueError) as error:
                 raise RayJobRequestPreparationError(
                     RayJobRequestPreparationRejection.CONFIGURATION
                 ) from error
-            for key in pool_keys:
-                target = configured_targets.get(key)
-                if target is not None and target.state == "active":
-                    return (target.ray_address, target.key)
+            selected = get_default_target_pool_selector().select_candidates(
+                pool_keys,
+                configured_targets,
+                max_candidates=1,
+                claim_probe=False,
+            )
+            if selected:
+                top = selected[0].target
+                return (top.ray_address, top.key)
             raise RayJobRequestPreparationError(RayJobRequestPreparationRejection.CONFIGURATION)
 
         ray_address = (
@@ -938,6 +1027,9 @@ class RayJobRunner(BaseRunner):
         It never submits an unclaimed row or falls back to the rq1 transport.
         An existing exact reservation raises an uncertain-acceptance result for
         reconciliation without issuing or releasing a second remote submission.
+        Pooled tasks (``ray_target_pool``) fail over across active targets only
+        after definite pre-submit target transport failures
+        (``request_started == False``) and exact reservation release.
         """
         input_reference = getattr(task_execution, "input_reference", None)
         if input_reference:
@@ -946,39 +1038,132 @@ class RayJobRunner(BaseRunner):
         else:
             args_json = serialize_args(list(args))
             kwargs_json = serialize_args(kwargs)
-        handle = self.submission_handle(task_execution)
-        newly_reserved = self._reserve_public_submission(
-            task_execution,
-            handle,
-            callable_path=callable_path,
-            args_json=args_json,
-            kwargs_json=kwargs_json,
-            input_reference=input_reference,
+
+        has_pool = bool(getattr(task_execution, "ray_target_pool", None))
+        already_pinned = bool(
+            getattr(task_execution, "ray_job_id", None)
+            or getattr(task_execution, "ray_address", None)
         )
-        if not newly_reserved:
-            # Another caller owns the durable tuple but may not yet have crossed
-            # the remote submission boundary. Never report definite submission,
-            # submit it again, or release the other caller's reservation.
-            raise RayJobSubmissionUncertainError(
-                handle.ray_job_id,
-                "durable submission reservation already exists",
-            )
-        try:
-            return self._submit_serialized_request(
-                task_execution=task_execution,
+        if not (has_pool and not already_pinned):
+            handle = self.submission_handle(task_execution)
+            newly_reserved = self._reserve_public_submission(
+                task_execution,
+                handle,
                 callable_path=callable_path,
                 args_json=args_json,
                 kwargs_json=kwargs_json,
                 input_reference=input_reference,
             )
-        except RayJobSubmissionUncertainError:
-            raise
-        except Exception:
-            if newly_reserved:
-                self._release_public_submission(task_execution, handle)
-            raise
+            if not newly_reserved:
+                # Another caller owns the durable tuple but may not yet have crossed
+                # the remote submission boundary. Never report definite submission,
+                # submit it again, or release the other caller's reservation.
+                raise RayJobSubmissionUncertainError(
+                    handle.ray_job_id,
+                    "durable submission reservation already exists",
+                )
+            try:
+                return self._submit_serialized_request(
+                    task_execution=task_execution,
+                    callable_path=callable_path,
+                    args_json=args_json,
+                    kwargs_json=kwargs_json,
+                    input_reference=input_reference,
+                )
+            except RayJobSubmissionUncertainError:
+                raise
+            except Exception:
+                if newly_reserved:
+                    self._release_public_submission(task_execution, handle)
+                raise
 
-    def submit_durable(self, task_execution: RayTaskExecution) -> SubmissionHandle:
+        config = get_settings()
+        cooldown_seconds, _max_candidates, budget_seconds = target_failover_settings(config)
+        selector = get_default_target_pool_selector()
+        candidates = self.candidate_submission_handles(task_execution, claim_probe=True)
+        deadline = time.monotonic() + budget_seconds
+        settled: set[tuple[str, str]] = set()
+        last_error: Exception | None = None
+
+        try:
+            for idx, candidate in enumerate(candidates):
+                if idx > 0:
+                    if time.monotonic() >= deadline:
+                        break
+                    try:
+                        live_targets = parse_targets_config(get_settings())
+                    except ImproperlyConfigured as error:
+                        raise RayJobRequestPreparationError(
+                            RayJobRequestPreparationRejection.CONFIGURATION
+                        ) from error
+                    live_target = live_targets.get(candidate.target_key)
+                    if (
+                        live_target is None
+                        or live_target.state != "active"
+                        or live_target.ray_address != candidate.handle.ray_address
+                    ):
+                        continue
+
+                handle = candidate.handle
+                newly_reserved = self._reserve_public_submission(
+                    task_execution,
+                    handle,
+                    callable_path=callable_path,
+                    args_json=args_json,
+                    kwargs_json=kwargs_json,
+                    input_reference=input_reference,
+                )
+                if not newly_reserved:
+                    raise RayJobSubmissionUncertainError(
+                        handle.ray_job_id,
+                        "durable submission reservation already exists",
+                    )
+                try:
+                    submitted = self._submit_serialized_request(
+                        task_execution=task_execution,
+                        callable_path=callable_path,
+                        args_json=args_json,
+                        kwargs_json=kwargs_json,
+                        input_reference=input_reference,
+                        _wrap_pre_submit_target_error=True,
+                    )
+                except RayJobSubmissionUncertainError:
+                    raise
+                except RayJobPreSubmitTargetError as exc:
+                    self._release_public_submission(task_execution, handle)
+                    selector.record_failure(
+                        candidate.target_key,
+                        candidate.canonical_ray_address,
+                        cooldown_seconds=cooldown_seconds,
+                    )
+                    settled.add((candidate.target_key, candidate.canonical_ray_address))
+                    last_error = exc.cause
+                    continue
+                except Exception:
+                    self._release_public_submission(task_execution, handle)
+                    raise
+
+                selector.record_success(candidate.target_key, candidate.canonical_ray_address)
+                settled.add((candidate.target_key, candidate.canonical_ray_address))
+                return submitted
+
+            if last_error is not None:
+                raise last_error
+            raise RayJobRequestPreparationError(RayJobRequestPreparationRejection.CONFIGURATION)
+        finally:
+            for candidate in candidates:
+                if (
+                    candidate.is_probe
+                    and (candidate.target_key, candidate.canonical_ray_address) not in settled
+                ):
+                    selector.release_probe(candidate.target_key, candidate.canonical_ray_address)
+
+    def submit_durable(
+        self,
+        task_execution: RayTaskExecution,
+        *,
+        _wrap_pre_submit_target_error: bool = False,
+    ) -> SubmissionHandle:
         """Submit one already-reserved task-manager row using its opaque inputs."""
         return self._submit_serialized_request(
             task_execution=task_execution,
@@ -986,6 +1171,7 @@ class RayJobRunner(BaseRunner):
             args_json=task_execution.args_json,
             kwargs_json=task_execution.kwargs_json,
             input_reference=getattr(task_execution, "input_reference", None),
+            _wrap_pre_submit_target_error=_wrap_pre_submit_target_error,
         )
 
     def _submit_serialized_request(
@@ -996,6 +1182,7 @@ class RayJobRunner(BaseRunner):
         args_json: str,
         kwargs_json: str,
         input_reference: str | None,
+        _wrap_pre_submit_target_error: bool = False,
     ) -> SubmissionHandle:
         """Submit one canonical request without hydrating application input."""
         handle = self.submission_handle(task_execution)
@@ -1103,16 +1290,46 @@ class RayJobRunner(BaseRunner):
 
                 # The canonical request and its durable binding are complete
                 # before a Ray client is opened or any RuntimeEnv is uploaded.
-                client = (
-                    self._get_client(handle.ray_address, target_key=handle.ray_target_key)
-                    if handle.ray_target_key is not None
-                    else self._get_client(handle.ray_address)
-                )
-                submission_timeout = _submission_request_timeout_seconds(settings)
-                submitted_spec = json.loads(immutable_snapshot.serialized)
-                with _bounded_submission_requests(client, timeout_seconds=submission_timeout):
-                    client._upload_working_dir_if_needed(submitted_spec)
-                    client._upload_py_modules_if_needed(submitted_spec)
+                client: Any | None = None
+                try:
+                    verify_pooled = (
+                        _wrap_pre_submit_target_error
+                        and "_get_client" not in self.__dict__
+                        and type(self)._get_client is _ORIGINAL_GET_CLIENT
+                    )
+                    if verify_pooled:
+                        client = (
+                            self._get_client(
+                                handle.ray_address,
+                                target_key=handle.ray_target_key,
+                                verify_connection=True,
+                            )
+                            if handle.ray_target_key is not None
+                            else self._get_client(handle.ray_address, verify_connection=True)
+                        )
+                    else:
+                        client = (
+                            self._get_client(handle.ray_address, target_key=handle.ray_target_key)
+                            if handle.ray_target_key is not None
+                            else self._get_client(handle.ray_address)
+                        )
+                    submission_timeout = _submission_request_timeout_seconds(settings)
+                    submitted_spec = json.loads(immutable_snapshot.serialized)
+                    with _bounded_submission_requests(client, timeout_seconds=submission_timeout):
+                        client._upload_working_dir_if_needed(submitted_spec)
+                        client._upload_py_modules_if_needed(submitted_spec)
+                except Exception as pre_submit_exc:
+                    if client is not None and is_failover_eligible_pre_submit_error(pre_submit_exc):
+                        _evict_job_client(client)
+                    if _wrap_pre_submit_target_error and is_failover_eligible_pre_submit_error(
+                        pre_submit_exc
+                    ):
+                        raise RayJobPreSubmitTargetError(
+                            target_key=handle.ray_target_key,
+                            ray_address=handle.ray_address,
+                            cause=pre_submit_exc,
+                        ) from pre_submit_exc
+                    raise
                 from ray.runtime_env import RuntimeEnv
 
                 submitted_runtime_env = normalize_runtime_env(
@@ -1280,3 +1497,6 @@ class RayJobRunner(BaseRunner):
                 return client.get_job_logs(handle.ray_job_id)
         except Exception:
             return None
+
+
+_ORIGINAL_GET_CLIENT = RayJobRunner._get_client

@@ -553,6 +553,10 @@ def _clear_django_ray_remote_caches() -> None:
     if ray_core is not None:
         ray_core._execute_django_task_remote_cached = None
 
+    target_pool = sys.modules.get("django_ray.runner.target_pool")
+    if target_pool is not None:
+        target_pool.clear_target_pool_state()
+
     workflows = sys.modules.get("django_ray.workflows")
     if workflows is not None:
         workflows._execute_workflow_step_remote_cached = None

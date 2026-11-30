@@ -22,6 +22,9 @@ DEFAULTS: dict[str, Any] = {
     # or Ray Client URL for remote clusters.
     "RAY_ADDRESS": "auto",
     "TARGETS": {},
+    "TARGET_FAILOVER_COOLDOWN_SECONDS": 30.0,
+    "TARGET_FAILOVER_MAX_CANDIDATES": 4,
+    "TARGET_FAILOVER_BUDGET_SECONDS": 15.0,
     "RAY_RUNTIME_ENV": {},
     "RAY_STATE_API_ADDRESS": None,
     "RAY_STATE_API_TIMEOUT_SECONDS": 5,
