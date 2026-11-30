@@ -632,6 +632,7 @@ def test_multi_cluster_guide_is_parseable_linked_and_bounded() -> None:
     for required_topic in (
         "--include-dashboard=false",
         "--cluster=auto",
+        "--metrics-export-port=8080",
         '"DASHBOARD_URL": None',
         '"RAY_TARGETS"',
         '"STATE": "active"',

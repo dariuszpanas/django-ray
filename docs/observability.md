@@ -439,7 +439,8 @@ retained task and attempt history. Use a conventional 30-60 second scrape interv
 apply database retention appropriate to the deployment, and measure query cost before
 shortening that interval on a large history table. In multi-cluster deployments, scrape
 `/api/metrics` once against the shared database and attach distinct `ray_cluster` labels to
-each Ray head/worker scrape job on port `8080` so Grafana dashboards filter cleanly per
+each Ray head/worker metrics scrape job (using the configured `--metrics-export-port`, such
+as `8080`) so Grafana dashboards filter cleanly per
 cluster; see [Prometheus and Grafana per-cluster labeling](deployment/multi-cluster.md#prometheus-and-grafana-per-cluster-labeling).
 
 ## Mounting Metrics Safely
