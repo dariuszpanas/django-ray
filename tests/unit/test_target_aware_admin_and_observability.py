@@ -461,7 +461,7 @@ class TestTargetAwareAdminDashboardLinks:
             assert exec_response.status_code == 200
             exec_html = exec_response.content.decode("utf-8")
             exec_hrefs, exec_texts = _extract_html_links_and_texts(exec_html)
-            assert "https://dash-b.example.com/#/jobs/raysubmit_exec_b" in exec_hrefs
+            assert {"https://dash-b.example.com/#/jobs/raysubmit_exec_b"}.issubset(exec_hrefs)
             assert "[Open in Dashboard (gpu-b)]" in exec_texts
             assert '["gpu-a","gpu-b"]' in exec_texts
             exec_selects = [
@@ -499,7 +499,9 @@ class TestTargetAwareAdminDashboardLinks:
             attempt_list_hrefs, attempt_list_texts = _extract_html_links_and_texts(
                 attempt_list_html
             )
-            assert "https://dash-a.example.com/ray/#/jobs/raysubmit_attempt_a" in attempt_list_hrefs
+            assert {"https://dash-a.example.com/ray/#/jobs/raysubmit_attempt_a"}.issubset(
+                attempt_list_hrefs
+            )
             assert "gpu-a: raysubmi..." in attempt_list_texts
             attempt_list_row_selects = [
                 q["sql"]
@@ -521,11 +523,11 @@ class TestTargetAwareAdminDashboardLinks:
             attempt_detail_hrefs, attempt_detail_texts = _extract_html_links_and_texts(
                 attempt_detail_html
             )
-            assert (
-                "https://dash-a.example.com/ray/#/jobs/raysubmit_attempt_a" in attempt_detail_hrefs
+            assert {"https://dash-a.example.com/ray/#/jobs/raysubmit_attempt_a"}.issubset(
+                attempt_detail_hrefs
             )
             assert "[Open in Dashboard (gpu-a)]" in attempt_detail_texts
-            assert "http://ray-gpu-a.internal:8265" in attempt_detail_texts
+            assert {"http://ray-gpu-a.internal:8265"}.issubset(attempt_detail_texts)
             attempt_detail_selects = [
                 q["sql"]
                 for q in attempt_detail_queries
@@ -831,6 +833,50 @@ class TestExecutionAwareWorkflowNodeSnapshot:
         )
         assert recorded["log_requests"][2]["url"].startswith(
             "http://legacy-global-state:8265/api/v0/logs/file?"
+        )
+
+    def test_legacy_global_http_target_preserves_explicit_state_api_proxy(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        recorded = _install_fake_ray_state_stack(monkeypatch)
+        global_exec = RayTaskExecution.objects.create(
+            task_id="wf-legacy-global-http-proxy",
+            callable_path="testproject.tasks.workflow",
+            ray_target_key=None,
+            ray_address="http://job-head.internal:8265/",
+            progress_data=_workflow_progress_json("ray-task-global-proxy"),
+        )
+        secondary_exec = RayTaskExecution.objects.create(
+            task_id="wf-legacy-secondary-http-proxy",
+            callable_path="testproject.tasks.workflow",
+            ray_target_key=None,
+            ray_address="http://secondary-head.internal:8265",
+            progress_data=_workflow_progress_json("ray-task-secondary-proxy"),
+        )
+        proxy_config = {
+            "RAY_ADDRESS": "http://job-head.internal:8265",
+            "RAY_STATE_API_ADDRESS": "https://state-proxy.internal:443",
+            "ALLOWED_RAY_ADDRESSES": ["http://secondary-head.internal:8265"],
+        }
+
+        with override_settings(DJANGO_RAY=proxy_config):
+            snap_global = get_workflow_node_snapshot(
+                global_exec, "0.0", include_live=True, include_logs=True
+            )
+            snap_secondary = get_workflow_node_snapshot(
+                secondary_exec, "0.0", include_live=True, include_logs=True
+            )
+
+        assert snap_global is not None and snap_global["live"]["status"] == "available"
+        assert snap_secondary is not None and snap_secondary["live"]["status"] == "available"
+        assert recorded["state_clients"][0]["address"] == "https://state-proxy.internal:443"
+        assert recorded["log_requests"][0]["url"].startswith(
+            "https://state-proxy.internal:443/api/v0/logs/file?"
+        )
+        assert recorded["state_clients"][1]["address"] == "http://secondary-head.internal:8265"
+        assert recorded["log_requests"][2]["url"].startswith(
+            "http://secondary-head.internal:8265/api/v0/logs/file?"
         )
 
     def test_partial_log_failure_on_named_target_does_not_leak_credentials(
