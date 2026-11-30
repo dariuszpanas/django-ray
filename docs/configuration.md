@@ -178,7 +178,7 @@ matches your data size and failure boundary:
 | `TARGETS` | `dict[str, dict]` | `{}` | Named Ray targets (`RAY_ADDRESS`, `DASHBOARD_URL`, `STATE_API_ADDRESS`, runtime-only `HEADERS`/`TLS_VERIFY`, `WEIGHT`, `PRIORITY`, `STATE`) for multi-cluster `RAY_TARGETS` pools |
 | `TARGET_FAILOVER_COOLDOWN_SECONDS` | `float \| int` | `30.0` | Per-target circuit-breaker cooldown (`0.0`-`3600.0`s) after definite pre-submit transport failures (`request_started == False`) |
 | `TARGET_FAILOVER_MAX_CANDIDATES` | `int` | `4` | Maximum distinct active pool targets tried in one pre-submit failover sequence (`1`-`32`) |
-| `TARGET_FAILOVER_BUDGET_SECONDS` | `float \| int` | `15.0` | Total wall-clock budget (`0.5`-`300.0`s) for pre-submit failover candidates within one submission attempt |
+| `TARGET_FAILOVER_BUDGET_SECONDS` | `float \| int` | `15.0` | Between-candidate wall-clock budget (`0.5`-`300.0`s) for starting additional failover targets; does not shorten in-flight HTTP timeouts (`RAY_JOB_SUBMISSION_TIMEOUT_SECONDS`, default `30.0`s) |
 | `RAY_RUNTIME_ENV` | `dict` | `{}` | Ray runtime environment configuration |
 | `RAY_STATE_API_ADDRESS` | `str \| None` | `None` | Ray dashboard URL used for live task state and log lookup |
 | `RAY_STATE_API_TIMEOUT_SECONDS` | `int` | `5` | Timeout for optional Ray state and log queries |

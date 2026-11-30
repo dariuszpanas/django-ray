@@ -362,9 +362,12 @@ work on large target pools.
 - **Default**: `15.0`
 - **Range**: `0.5` to `300.0`
 
-Total wall-clock budget in seconds for pre-submit failover candidate attempts within one
-submission call. Once the budget is elapsed, no further failover candidates are attempted
-within that call and the latest transport failure is surfaced for normal retry handling.
+Between-candidate wall-clock budget in seconds for starting additional pre-submit failover
+targets within one submission call. The deadline is checked before each subsequent
+candidate; it does not preempt or shorten an in-flight HTTP request timeout (`5.0s` for
+control pings and `RAY_JOB_SUBMISSION_TIMEOUT_SECONDS`, default `30.0s`, for `RuntimeEnv`
+uploads), so a single stalled upload can exceed this budget before failover stops trying
+further candidates and surfaces the latest transport failure for normal retry handling.
 
 ### ALLOWED_RAY_ADDRESSES
 
