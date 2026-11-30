@@ -523,6 +523,13 @@ spec:
                     env:
                     - name: TMPDIR
                       value: /tmp/workflow
+                    - name: RAY_AUTH_MODE
+                      value: token
+                    - name: RAY_AUTH_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: application-credentials
+                          key: RAY_AUTH_TOKEN
                     - name: DJANGO_SECRET_KEY_PART_ONE
                       valueFrom:
                         secretKeyRef:
@@ -650,6 +657,13 @@ spec:
                     env:
                     - name: TMPDIR
                       value: /tmp/workflow
+                    - name: RAY_AUTH_MODE
+                      value: token
+                    - name: RAY_AUTH_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: application-credentials
+                          key: RAY_AUTH_TOKEN
                     - name: DJANGO_SECRET_KEY_PART_ONE
                       valueFrom:
                         secretKeyRef:
@@ -1061,6 +1075,13 @@ spec:
                     env:
                     - name: TMPDIR
                       value: /tmp/workflow
+                    - name: RAY_AUTH_MODE
+                      value: token
+                    - name: RAY_AUTH_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: application-credentials
+                          key: RAY_AUTH_TOKEN
                     - name: DJANGO_SECRET_KEY_PART_ONE
                       valueFrom:
                         secretKeyRef:
@@ -1188,6 +1209,13 @@ spec:
                     env:
                     - name: TMPDIR
                       value: /tmp/workflow
+                    - name: RAY_AUTH_MODE
+                      value: token
+                    - name: RAY_AUTH_TOKEN
+                      valueFrom:
+                        secretKeyRef:
+                          name: application-credentials
+                          key: RAY_AUTH_TOKEN
                     - name: DJANGO_SECRET_KEY_PART_ONE
                       valueFrom:
                         secretKeyRef:
