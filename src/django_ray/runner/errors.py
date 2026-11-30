@@ -69,9 +69,14 @@ class RayJobPreSubmitTargetError(RuntimeError):
         super().__init__(str(cause))
 
 
+class TargetPoolUnavailableError(RuntimeError):
+    """All active targets in a Ray target pool are currently unavailable or probing."""
+
+
 __all__ = [
     "RayJobPreSubmitTargetError",
     "RayJobRequestPreparationError",
     "RayJobRequestPreparationRejection",
     "RayJobSubmissionUncertainError",
+    "TargetPoolUnavailableError",
 ]
