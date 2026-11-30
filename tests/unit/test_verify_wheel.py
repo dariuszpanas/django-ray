@@ -83,6 +83,7 @@ def test_release_boundary_tracks_latest_schema_migration() -> None:
     }
     _verify_canonical_module_layout(EXPECTED_FILES)
     assert "django_ray/runner/ray_core.py" in EXPECTED_FILES
+    assert "django_ray/runner/target_pool.py" in EXPECTED_FILES
     assert "django_ray/runtime/remote.py" in EXPECTED_FILES
     assert "django_ray/migrations/0019_execution_protocol_schema.py" in EXPECTED_FILES
     assert "django_ray/migrations/0020_legacy_open_rollback_fence.py" in EXPECTED_FILES

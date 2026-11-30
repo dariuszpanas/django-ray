@@ -303,10 +303,14 @@ Named Ray target definitions for multi-cluster environments. Each key must match
   and are omitted from `repr()` output.
 - `TLS_VERIFY` (optional, default `True`): `True`, `False`, or a CA certificate bundle
   path. Setting `TLS_VERIFY=False` emits Django system check warning `django_ray.W004`.
-- `WEIGHT` (optional, default `1`): Integer target weight in `1..10000`.
-- `PRIORITY` (optional, default `0`): Integer target priority in `-100..100`.
+- `WEIGHT` (optional, default `1`): Integer target weight in `1..10000` for smooth
+  weighted load splitting within a priority tier.
+- `PRIORITY` (optional, default `0`): Integer target priority tier in `-100..100`
+  (lower values are preferred first, e.g. `0` primary before `10` failover).
 - `STATE` (optional, default `"active"`): Target lifecycle state (`"active"` or
-  `"draining"`).
+  `"draining"`). Targets marked `"draining"` are excluded from new pool selections while
+  remaining usable for polling, cancellation, reconciliation, and live State/Log reads on
+  already-submitted attempts.
 
 Every configured `RAY_ADDRESS` and `STATE_API_ADDRESS` in `TARGETS` is automatically
 registered in the trusted Ray address allowlist, and named targets use isolated HTTP
@@ -327,6 +331,38 @@ named targets from a Django task backend via `TASKS[alias]["OPTIONS"]["RAY_TARGE
     },
 }
 ```
+
+### TARGET_FAILOVER_COOLDOWN_SECONDS
+
+- **Type**: `float | int`
+- **Default**: `30.0`
+- **Range**: `0.0` to `3600.0`
+
+Per-target circuit-breaker cooldown applied after a definite pre-submit transport failure
+(`request_started == False`, such as connection refused, connect timeout, DNS failure, or
+HTTP `502`/`503`/`504` before `submit_job` crosses the wire). Targets in cooldown are
+skipped in favor of healthy active pool members; after the cooldown expires, one bounded
+half-open probe is admitted at a time. Set to `0.0` to disable cooldown tracking.
+
+### TARGET_FAILOVER_MAX_CANDIDATES
+
+- **Type**: `int`
+- **Default**: `4`
+- **Range**: `1` to `32`
+
+Maximum number of distinct active pool targets tried within a single submission attempt
+during transparent pre-submit failover (`request_started == False`). Bounds per-attempt
+work on large target pools.
+
+### TARGET_FAILOVER_BUDGET_SECONDS
+
+- **Type**: `float | int`
+- **Default**: `15.0`
+- **Range**: `0.5` to `300.0`
+
+Total wall-clock budget in seconds for pre-submit failover candidate attempts within one
+submission call. Once the budget is elapsed, no further failover candidates are attempted
+within that call and the latest transport failure is surfaced for normal retry handling.
 
 ### ALLOWED_RAY_ADDRESSES
 

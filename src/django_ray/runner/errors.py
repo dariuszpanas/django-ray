@@ -53,7 +53,24 @@ class RayJobSubmissionUncertainError(RuntimeError):
         )
 
 
+class RayJobPreSubmitTargetError(RuntimeError):
+    """Definite pre-submit target transport failure before ``submit_job`` starts."""
+
+    def __init__(
+        self,
+        *,
+        target_key: str | None,
+        ray_address: str,
+        cause: Exception,
+    ) -> None:
+        self.target_key = target_key
+        self.ray_address = ray_address
+        self.cause = cause
+        super().__init__(str(cause))
+
+
 __all__ = [
+    "RayJobPreSubmitTargetError",
     "RayJobRequestPreparationError",
     "RayJobRequestPreparationRejection",
     "RayJobSubmissionUncertainError",
