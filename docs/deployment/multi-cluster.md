@@ -250,9 +250,10 @@ intent from per-attempt cluster binding:
      `(target_key, canonical_ray_address)` circuit-breaker cooldown
      (`TARGET_FAILOVER_COOLDOWN_SECONDS`, default `30.0s`), and immediately
      diverts to the next eligible pool candidate **within the same attempt**
-     (without burning `attempt_number` or waiting for retry backoff), bounded by
-     `TARGET_FAILOVER_MAX_CANDIDATES` (default `4`) and
-     `TARGET_FAILOVER_BUDGET_SECONDS` (default `15.0s`).
+     (without burning `attempt_number` or waiting for retry backoff), up to
+     `TARGET_FAILOVER_MAX_CANDIDATES` (default `4`) candidates while the
+     between-candidate budget `TARGET_FAILOVER_BUDGET_SECONDS` (default `15.0s`)
+     has not elapsed.
    - When a target's cooldown expires, **single-flight half-open probing**
      admits at most one probe at a time per target so concurrent claims do not
      stampede a recovering head. If every active target in the pool is currently
@@ -277,10 +278,15 @@ intent from per-attempt cluster binding:
 !!! note "Latency and delivery boundaries"
 
     Same-attempt pre-submit failover avoids burning `attempt_number` or retry
-    backoff, but it is not a zero-latency or exactly-once guarantee. A failing
-    head can still consume connection/upload time up to
-    `TARGET_FAILOVER_BUDGET_SECONDS`, and once `request_started == True` or an
-    outer retry occurs, application side effects must remain idempotent. See
+    backoff, but it is not a zero-latency or exactly-once guarantee.
+    `TARGET_FAILOVER_BUDGET_SECONDS` is checked **between candidates** before
+    starting each additional target; it does not preempt or shorten an in-flight
+    request timeout (`5.0s` for `/api/version` pings and
+    `RAY_JOB_SUBMISSION_TIMEOUT_SECONDS`, default `30.0s`, for `RuntimeEnv`
+    uploads). A single stalled upload can therefore exceed
+    `TARGET_FAILOVER_BUDGET_SECONDS` before failover stops starting further
+    candidates. Once `request_started == True` or an outer retry occurs,
+    application side effects must remain idempotent. See
     [Retry and Error Handling](../retry.md#make-side-effects-idempotent).
 
 ## Live Cluster Draining and Maintenance
