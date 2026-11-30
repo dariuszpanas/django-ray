@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,6 +34,8 @@ _ALLOWED_RAY_ADDRESS_SCHEMES = frozenset({"http", "https", "ray"})
 _ALLOWED_HTTP_SCHEMES = frozenset({"http", "https"})
 _MAX_TARGET_HEADERS = 64
 _MAX_HEADER_VALUE_CHARS = 8192
+_MAX_AUTH_TOKEN_CHARS = 8192
+_MAX_AUTH_TOKEN_FILE_BYTES = 16 * 1024
 _MAX_TLS_VERIFY_PATH_CHARS = 4096
 _ALLOWED_TARGET_KEYS = frozenset(
     {
@@ -40,6 +43,8 @@ _ALLOWED_TARGET_KEYS = frozenset(
         "DASHBOARD_URL",
         "STATE_API_ADDRESS",
         "HEADERS",
+        "AUTH_TOKEN",
+        "AUTH_TOKEN_PATH",
         "TLS_VERIFY",
         "WEIGHT",
         "PRIORITY",
@@ -52,6 +57,112 @@ class TargetHttpPolicyAmbiguityError(ImproperlyConfigured):
     """Raised when one bare Ray address maps to conflicting target HTTP policies."""
 
 
+class TargetAuthTokenError(ImproperlyConfigured):
+    """Raised when a target's file-backed auth secret cannot be read or validated."""
+
+
+def _target_label(target_key: str | None) -> str:
+    return f" for target {target_key!r}" if target_key else ""
+
+
+def read_target_auth_token_file(path: str, *, target_key: str | None = None) -> str:
+    """Read and validate a file-backed Ray target bearer secret without leaking content.
+
+    Error messages intentionally avoid words matched by default redaction
+    patterns so operational logs retain actionable failure causes without
+    exposing filesystem paths or secret bytes.
+    """
+    suffix = _target_label(target_key)
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(_MAX_AUTH_TOKEN_FILE_BYTES + 1)
+    except OSError as error:
+        raise TargetAuthTokenError(f"Ray target auth file could not be read{suffix}") from error
+    if len(raw) > _MAX_AUTH_TOKEN_FILE_BYTES:
+        raise TargetAuthTokenError(f"Ray target auth file exceeds maximum allowed size{suffix}")
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise TargetAuthTokenError(f"Ray target auth file is not valid UTF-8{suffix}") from error
+    value = decoded.strip(" \t\r\n")
+    if not value:
+        raise TargetAuthTokenError(f"Ray target auth file is empty{suffix}")
+    if len(value) > _MAX_AUTH_TOKEN_CHARS or _has_forbidden_uri_chars(value):
+        raise TargetAuthTokenError(f"Ray target auth file contains invalid characters{suffix}")
+    return value
+
+
+def _find_ray_authentication_error(exc: BaseException) -> BaseException | None:
+    """Walk an exception chain to locate a Ray HTTP 401/403 or target auth error."""
+    ray_exceptions = sys.modules.get("ray.exceptions")
+    ray_auth_cls = getattr(ray_exceptions, "AuthenticationError", None)
+    requests_mod = sys.modules.get("requests")
+    http_error_cls = getattr(getattr(requests_mod, "exceptions", None), "HTTPError", None)
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        marker = id(current)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if isinstance(current, TargetAuthTokenError):
+            return current
+        if isinstance(ray_auth_cls, type) and isinstance(current, ray_auth_cls):
+            return current
+        if isinstance(http_error_cls, type) and isinstance(current, http_error_cls):
+            response = getattr(current, "response", None)
+            if getattr(response, "status_code", None) in (401, 403):
+                return current
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+        for arg in current.args:
+            if isinstance(arg, BaseException):
+                stack.append(arg)
+    return None
+
+
+def is_ray_authentication_error(exc: BaseException) -> bool:
+    """Return True if ``exc`` (or its chain) is a Ray 401/403 or target auth failure."""
+    return _find_ray_authentication_error(exc) is not None
+
+
+def format_ray_authentication_error(
+    exc: BaseException,
+    *,
+    target_key: str | None = None,
+) -> str:
+    """Return a secret-free diagnostic that survives default redaction intact."""
+    matched = _find_ray_authentication_error(exc) or exc
+    if isinstance(matched, TargetAuthTokenError):
+        return str(matched)
+
+    status_code = getattr(getattr(matched, "response", None), "status_code", None)
+    detail = "authentication rejected"
+    if status_code == 401:
+        detail = "HTTP 401, authentication required"
+    elif status_code == 403:
+        detail = "HTTP 403, authentication rejected"
+    else:
+        try:
+            raw_message = str(matched)
+        except Exception:
+            raw_message = ""
+        if raw_message.startswith("Authentication required"):
+            detail = "HTTP 401, authentication required"
+        elif raw_message.startswith("Authentication failed"):
+            detail = "HTTP 403, authentication rejected"
+
+    suffix = _target_label(target_key)
+    return (
+        f"Ray cluster authentication failed{suffix} ({detail}): "
+        "verify RAY_AUTH_MODE and cluster auth settings"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class RayTargetHttpPolicy:
     """Runtime-only HTTP auth headers and TLS verification policy for one target."""
@@ -59,22 +170,41 @@ class RayTargetHttpPolicy:
     target_key: str | None
     headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     tls_verify: bool | str = True
+    auth_token_path: str | None = field(default=None, repr=False)
 
     def headers_dict(self) -> dict[str, str]:
         """Return a fresh mutable copy of this target's declared HTTP headers."""
-        return dict(self.headers)
+        resolved = dict(self.headers)
+        if self.auth_token_path is not None:
+            secret = read_target_auth_token_file(
+                self.auth_token_path,
+                target_key=self.target_key,
+            )
+            resolved["Authorization"] = f"Bearer {secret}"
+        return resolved
 
     def header_fingerprint(self) -> tuple[tuple[str, str], ...]:
         """Return a canonical pool-key fingerprint for declared headers."""
         return tuple(sorted((name.lower(), value) for name, value in self.headers))
 
-    def pool_fingerprint(self) -> tuple[tuple[tuple[str, str], ...], tuple[str, bool | str]]:
-        """Return a cache-key tuple isolating both headers and TLS verification."""
+    def pool_fingerprint(
+        self,
+    ) -> (
+        tuple[tuple[tuple[str, str], ...], tuple[str, bool | str]]
+        | tuple[tuple[tuple[str, str], ...], tuple[str, bool | str], tuple[str, str]]
+    ):
+        """Return a cache-key tuple isolating headers, auth file path, and TLS verify."""
         verify_key: tuple[str, bool | str] = (
             ("bool", self.tls_verify)
             if isinstance(self.tls_verify, bool)
             else ("path", self.tls_verify)
         )
+        if self.auth_token_path is not None:
+            return (
+                self.header_fingerprint(),
+                verify_key,
+                ("auth_token_path", self.auth_token_path),
+            )
         return (self.header_fingerprint(), verify_key)
 
 
@@ -89,6 +219,8 @@ class RayTargetConfig:
     state_api_address: str | None = None
     canonical_state_api_address: str | None = None
     headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    auth_token: str | None = field(default=None, repr=False)
+    auth_token_path: str | None = field(default=None, repr=False)
     tls_verify: bool | str = True
     weight: int = 1
     priority: int = 0
@@ -108,10 +240,14 @@ class RayTargetConfig:
     @property
     def http_policy(self) -> RayTargetHttpPolicy:
         """Return the isolated runtime HTTP policy for this target."""
+        effective_headers = self.headers
+        if self.auth_token is not None:
+            effective_headers = (*effective_headers, ("Authorization", f"Bearer {self.auth_token}"))
         return RayTargetHttpPolicy(
             target_key=self.key,
-            headers=self.headers,
+            headers=effective_headers,
             tls_verify=self.tls_verify,
+            auth_token_path=self.auth_token_path,
         )
 
 
@@ -261,6 +397,40 @@ def _validate_target_headers(raw: object, *, label: str) -> tuple[tuple[str, str
     return tuple(items)
 
 
+def _validate_target_auth_token(raw: object, *, label: str) -> str | None:
+    """Validate optional runtime-only ``AUTH_TOKEN`` without echoing its value."""
+    if raw is None:
+        return None
+    if type(raw) is not str or not raw or len(raw) > _MAX_AUTH_TOKEN_CHARS:
+        raise ImproperlyConfigured(
+            f"django-ray: {label} must be None or a non-empty string of at most "
+            f"{_MAX_AUTH_TOKEN_CHARS} characters"
+        )
+    if _has_forbidden_uri_chars(raw):
+        raise ImproperlyConfigured(
+            f"django-ray: {label} must not contain whitespace or control characters"
+        )
+    return raw
+
+
+def _validate_target_auth_token_path(raw: object, *, label: str) -> str | None:
+    """Validate optional file-backed ``AUTH_TOKEN_PATH`` without opening the file yet."""
+    if raw is None:
+        return None
+    if (
+        type(raw) is not str
+        or not raw.strip()
+        or len(raw) > _MAX_TLS_VERIFY_PATH_CHARS
+        or "\x00" in raw
+        or "\r" in raw
+        or "\n" in raw
+    ):
+        raise ImproperlyConfigured(
+            f"django-ray: {label} must be None or a non-empty file path string"
+        )
+    return raw
+
+
 def _validate_target_tls_verify(raw: object, *, label: str) -> bool | str:
     """Validate per-target ``TLS_VERIFY`` boolean or CA bundle path."""
     if isinstance(raw, bool):
@@ -335,6 +505,25 @@ def parse_targets_config(config: Mapping[str, Any] | None) -> dict[str, RayTarge
             spec.get("HEADERS"),
             label=f"{prefix}['HEADERS']",
         )
+        auth_token = _validate_target_auth_token(
+            spec.get("AUTH_TOKEN"),
+            label=f"{prefix}['AUTH_TOKEN']",
+        )
+        auth_token_path = _validate_target_auth_token_path(
+            spec.get("AUTH_TOKEN_PATH"),
+            label=f"{prefix}['AUTH_TOKEN_PATH']",
+        )
+        if auth_token is not None and auth_token_path is not None:
+            raise ImproperlyConfigured(
+                f"django-ray: {prefix} cannot set both AUTH_TOKEN and AUTH_TOKEN_PATH"
+            )
+        if (auth_token is not None or auth_token_path is not None) and any(
+            name.lower() == "authorization" for name, _value in headers
+        ):
+            raise ImproperlyConfigured(
+                f"django-ray: {prefix} cannot combine AUTH_TOKEN or AUTH_TOKEN_PATH "
+                "with an Authorization header in HEADERS"
+            )
         tls_verify = _validate_target_tls_verify(
             spec.get("TLS_VERIFY", True),
             label=f"{prefix}['TLS_VERIFY']",
@@ -369,6 +558,8 @@ def parse_targets_config(config: Mapping[str, Any] | None) -> dict[str, RayTarge
             state_api_address=state_api_address,
             canonical_state_api_address=canonical_state_api_address,
             headers=headers,
+            auth_token=auth_token,
+            auth_token_path=auth_token_path,
             tls_verify=tls_verify,
             weight=weight,
             priority=priority,
@@ -554,14 +745,18 @@ def decode_target_pool(raw_pool: str | None) -> tuple[str, ...]:
 __all__ = [
     "RayTargetConfig",
     "RayTargetHttpPolicy",
+    "TargetAuthTokenError",
     "TargetHttpPolicyAmbiguityError",
     "canonical_target_address",
     "decode_target_pool",
     "encode_target_pool",
+    "format_ray_authentication_error",
     "get_target_config",
+    "is_ray_authentication_error",
     "iter_target_trusted_addresses",
     "normalize_target_pool",
     "parse_targets_config",
+    "read_target_auth_token_file",
     "resolve_target_http_policy",
     "validate_targets_config",
 ]

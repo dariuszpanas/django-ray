@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Support runtime-only `AUTH_TOKEN` and file-backed `AUTH_TOKEN_PATH` on named
+  targets in `DJANGO_RAY["TARGETS"]` (mutually exclusive with each other and
+  with an explicit `Authorization` header in `HEADERS`), with fresh disk reads
+  for live Kubernetes/Vault secret rotation across Ray Job Submission, State
+  API, and Log API clients.
+
 - Add an opt-in, owner-admitted PostgreSQL maintenance query-plan diagnostic with
   fixed synthetic profiles, source-derived query capture and bounded evidence.
   This investigation does not close the broader worker resource work in #718.
@@ -23,6 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inputs for #469; it does not authenticate old results or enable reuse.
 
 ### Fixed
+
+- Harden task execution under `RAY_AUTH_MODE=token`: evict pooled
+  `JobSubmissionClient` instances on HTTP `401`/`403` `AuthenticationError`,
+  preserve pre-schedule rejection semantics instead of wrapping `submit_job()`
+  auth rejections into `RayJobSubmissionUncertainError`, format secret-free auth
+  diagnostics that survive default redaction instead of collapsing to
+  `[REDACTED]`, hand off unsubmitted `django_ray_worker --ray-job` claims back
+  to `QUEUED` with exponential backoff so invalid or rotating tokens do not burn
+  `MAX_TASK_ATTEMPTS`, and add actionable diagnostics for Ray Client (`ray://`)
+  auth timeouts and read-only `~/.ray` permission failures.
 
 - Require Application qualification to compare both served Admin scripts with
   source-derived image bytes and inspect the regular web runtime image separately

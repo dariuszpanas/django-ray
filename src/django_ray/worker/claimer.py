@@ -1107,6 +1107,12 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
     ray_core_claim_ready = (
         command.execution_mode not in ("local", "cluster") or command._is_ray_core_initialized()
     )
+    is_ray_job_auth_ready = getattr(command, "_is_ray_job_auth_claim_ready", None)
+    ray_job_claim_ready = (
+        command.execution_mode != "ray_job"
+        or not callable(is_ray_job_auth_ready)
+        or bool(is_ray_job_auth_ready())
+    )
 
     from django.db.models import Q
 
@@ -1168,7 +1174,7 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
             command.stdout.write(
                 command.style.WARNING(f"  Expired {len(expired)} stale queued task(s)")
             )
-        if available_slots <= 0 or not ray_core_claim_ready:
+        if available_slots <= 0 or not ray_core_claim_ready or not ray_job_claim_ready:
             return len(expired)
 
         selection_now = dt.now(UTC)
@@ -1237,10 +1243,20 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
         command._heartbeat_retry_after = 0.0
 
     for index, task in enumerate(tasks):
-        if command.shutdown_requested or (
+        ray_job_paused = (
             index > 0
-            and command.execution_mode in ("local", "cluster")
-            and not command._is_ray_core_initialized()
+            and command.execution_mode == "ray_job"
+            and callable(is_ray_job_auth_ready)
+            and not bool(is_ray_job_auth_ready())
+        )
+        if (
+            command.shutdown_requested
+            or (
+                index > 0
+                and command.execution_mode in ("local", "cluster")
+                and not command._is_ray_core_initialized()
+            )
+            or ray_job_paused
         ):
             if not command.lease_ownership_lost:
                 command._handoff_unsubmitted_task(task)

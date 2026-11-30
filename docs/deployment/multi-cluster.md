@@ -208,13 +208,20 @@ Key configuration rules:
   an automatic failover/overflow tier.
 - Every `RAY_ADDRESS` and `STATE_API_ADDRESS` declared under `TARGETS` is
   automatically registered in the trusted Ray address allowlist.
-- **Credential and TLS isolation**: `HEADERS` and `TLS_VERIFY` are runtime-only.
-  They are never persisted to the database, are redacted from `repr()` output,
-  and are isolated per target client pool across Job Submission, State API, and
-  Log API requests so ambient `RAY_AUTH_TOKEN` / `AuthenticationTokenLoader` or
-  one cluster's bearer token can never bleed to another cluster. Setting
-  `"TLS_VERIFY": False` emits Django system check warning `django_ray.W004` and
-  should never be used on untrusted networks.
+- **Credential and TLS isolation**: `AUTH_TOKEN`, `AUTH_TOKEN_PATH`, `HEADERS`,
+  and `TLS_VERIFY` are runtime-only. They are never persisted to the database,
+  are omitted from `repr()` output, and are isolated per target client pool
+  across Job Submission, State API, and Log API requests so ambient
+  `RAY_AUTH_TOKEN` / `AuthenticationTokenLoader` or one cluster's bearer token
+  can never bleed to another cluster. Prefer `AUTH_TOKEN_PATH` when mounting
+  Kubernetes or Vault secrets so token rotations on disk take effect immediately
+  without restarting workers; if a cluster returns HTTP `401`/`403`,
+  `RayJobRunner` evicts the cached HTTP client, releases the unsubmitted
+  reservation without misclassifying it as uncertain, and `django_ray_worker
+  --ray-job` hands the task back to `QUEUED` with exponential backoff instead of
+  burning `MAX_TASK_ATTEMPTS`. Setting `"TLS_VERIFY": False` emits Django system
+  check warning `django_ray.W004` and should never be used on untrusted
+  networks.
 
 ## Routing, Sticky Affinity, and Pre-Submit Failover
 
