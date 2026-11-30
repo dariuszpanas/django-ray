@@ -32,7 +32,7 @@ observability.
 | **Ray Dashboard HTTP agent (`:8265`)** | **Optional** — `--include-dashboard=false` is supported | **Required internally** — Ray `/api/jobs/` and `/api/v0/` are served by the Dashboard HTTP agent |
 | **Browser Dashboard ingress** | Optional (set global `RAY_DASHBOARD_URL` only if one shared UI exists, or leave unset) | Configured per target via `TARGETS[key]["DASHBOARD_URL"]` (`None` for headless targets) |
 | **Inbound ports into GPU host** | **Zero** — workers make outbound PostgreSQL (and shared object storage) connections only | Managers need reachable private HTTP(S) access to each head's `:8265` Jobs API |
-| **Per-attempt failover & draining** | Natural pull failover across healthy islands sharing a queue (disconnected `ray_core` workers stop claiming queued rows); drain by stopping/draining that island's workers | Automatic same-attempt pre-submit failover (`request_started == False`), circuit-breaker cooldown, and config-driven `STATE: "draining"` |
+| **Per-attempt failover & draining** | Natural pull failover across healthy islands sharing a queue (disconnected `ray_core` workers stop claiming queued rows); planned maintenance waits for active work to finish before stopping that island's workers (`SIGTERM` cancels still-running Ray Core tasks rather than requeuing them) | Automatic same-attempt pre-submit failover (`request_started == False`), circuit-breaker cooldown, and config-driven `STATE: "draining"` |
 | **Workload lifetime** | Connection-owned (`30s` default `RAY_CLIENT_RECONNECT_GRACE_PERIOD` for `--cluster=ray://...`; local head lifetime for `--cluster=auto`) | Isolated Ray Job driver per task; survives task-manager restarts |
 
 ## Pattern A: Pull-Based Per-Island `ray_core` Workers (Including Headless GPU Hosts)
@@ -82,10 +82,19 @@ Operational properties of Pattern A:
   terminate in-flight client work) and `--cluster=auto` attaches directly to the
   host's prestarted local Ray head. Use Pattern B (`ray_job`) when tasks require
   an isolated driver that survives task-manager restarts.
-- **Draining one island**: Stop the island's `django_ray_worker` process cleanly
-  (`SIGTERM` graceful shutdown) or let active work quiesce before taking that
-  Ray head down for maintenance. Other islands pulling from the same queue keep
-  serving new traffic uninterrupted.
+- **Planned maintenance on one island**: Wait until active `RUNNING` tasks
+  owned by that island's worker(s) have finished (by checking
+  `django_ray_raytaskexecution` for `claimed_by_worker`, or—when the island
+  owns a dedicated queue—pausing producers and running
+  `django_ray_worker --queue=<island-queue> --drain`) before sending `SIGTERM`
+  and taking that Ray head down. Do **not** rely on `SIGTERM` to drain
+  in-flight Ray Core work: shutdown flushes already-ready completions and then
+  cancels remaining pending Ray Core handles, persisting terminal `CANCELLED`
+  states rather than requeuing those tasks to another island. Other islands
+  pulling from a shared queue continue serving new queued traffic once the
+  stopped worker exits; choose Pattern B (`ray_job` target pools with
+  `STATE: "draining"`) when you need live cluster draining without cancelling
+  in-flight work or waiting for an idle window.
 
 ## Pattern B: Centralized `ray_job` Target Pools
 
