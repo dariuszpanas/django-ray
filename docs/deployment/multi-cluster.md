@@ -28,12 +28,12 @@ observability.
 | Dimension | Pattern A: Pull-based per-island `ray_core` workers | Pattern B: Centralized `ray_job` target pools |
 |---|---|---|
 | **Worker placement** | One or more `django_ray_worker` processes per Ray cluster/host | Centralized `django_ray_worker --ray-job` managers routing across `TARGETS` |
-| **Worker CLI** | `--cluster=ray://ray-head-svc:10001` per KubeRay cluster, or `--local` on a standalone GPU host | `--ray-job` (with `OPTIONS={"RAY_TARGETS": [...], "RAY_JOB_ONLY": True}`) |
+| **Worker CLI** | `--cluster=ray://ray-head-svc:10001` per KubeRay cluster, or `--cluster=auto` on a standalone headless GPU host | `--ray-job` (with `OPTIONS={"RAY_TARGETS": [...], "RAY_JOB_ONLY": True}`) |
 | **Ray Dashboard HTTP agent (`:8265`)** | **Optional** — `--include-dashboard=false` is supported | **Required internally** — Ray `/api/jobs/` and `/api/v0/` are served by the Dashboard HTTP agent |
 | **Browser Dashboard ingress** | Optional (set global `RAY_DASHBOARD_URL` only if one shared UI exists, or leave unset) | Configured per target via `TARGETS[key]["DASHBOARD_URL"]` (`None` for headless targets) |
 | **Inbound ports into GPU host** | **Zero** — workers make outbound PostgreSQL (and shared object storage) connections only | Managers need reachable private HTTP(S) access to each head's `:8265` Jobs API |
 | **Per-attempt failover & draining** | Natural pull failover across healthy islands sharing a queue (disconnected `ray_core` workers stop claiming queued rows); drain by stopping/draining that island's workers | Automatic same-attempt pre-submit failover (`request_started == False`), circuit-breaker cooldown, and config-driven `STATE: "draining"` |
-| **Workload lifetime** | Connection-owned (`30s` default `RAY_CLIENT_RECONNECT_GRACE_PERIOD` for `--cluster=ADDRESS`; local node lifetime for `--local`) | Isolated Ray Job driver per task; survives task-manager restarts |
+| **Workload lifetime** | Connection-owned (`30s` default `RAY_CLIENT_RECONNECT_GRACE_PERIOD` for `--cluster=ray://...`; local head lifetime for `--cluster=auto`) | Isolated Ray Job driver per task; survives task-manager restarts |
 
 ## Pattern A: Pull-Based Per-Island `ray_core` Workers (Including Headless GPU Hosts)
 
@@ -48,8 +48,9 @@ database**:
   spillover across clusters) or hardware-specific queues (for example,
   `--queue=gpu-a100` vs `--queue=cpu`).
 - **Standalone headless GPU servers (`--include-dashboard=false`)**: Start a
-  single-node Ray runtime without the Dashboard agent and run `django_ray_worker`
-  in local mode on the same host:
+  single-node Ray runtime without the Dashboard agent and attach
+  `django_ray_worker` to that prestarted local head with `--cluster=auto` (or
+  an explicit GCS address such as `--cluster=127.0.0.1:6379`):
 
 ```bash
 # On the standalone headless GPU host (zero inbound cluster ports required)
@@ -57,9 +58,13 @@ ray start --head --include-dashboard=false
 
 python manage.py django_ray_worker \
   --queue=gpu \
-  --local \
+  --cluster=auto \
   --concurrency=4
 ```
+
+Use `--cluster=auto` — not `--local` — when attaching to an already-started Ray
+head. `--local` calls `ray.init()` with local-start options (`include_dashboard=True`
+and `_system_config`), which Ray rejects when connecting to an existing cluster.
 
 Because `ray_core` submits tasks directly through Ray Core rather than the HTTP
 Jobs API (`/api/jobs/`), disabling the Dashboard (`--include-dashboard=false`)
@@ -72,11 +77,11 @@ Operational properties of Pattern A:
   tasks while its Ray Core runtime is disconnected; if a connection drops during
   a claim batch, unsubmitted items are released back to `QUEUED` while healthy
   workers on other islands continue claiming from the shared queue.
-- **Connection-owned lifetime**: Remember that `--cluster=ADDRESS` uses Ray
+- **Connection-owned lifetime**: Remember that `--cluster=ray://...` uses Ray
   Client (default `30s` `RAY_CLIENT_RECONNECT_GRACE_PERIOD`; long disconnects
-  terminate in-flight client work) and `--local` ties execution to the host's
-  Ray process. Use Pattern B (`ray_job`) when tasks require an isolated driver
-  that survives task-manager restarts.
+  terminate in-flight client work) and `--cluster=auto` attaches directly to the
+  host's prestarted local Ray head. Use Pattern B (`ray_job`) when tasks require
+  an isolated driver that survives task-manager restarts.
 - **Draining one island**: Stop the island's `django_ray_worker` process cleanly
   (`SIGTERM` graceful shutdown) or let active work quiesce before taking that
   Ray head down for maintenance. Other islands pulling from the same queue keep
