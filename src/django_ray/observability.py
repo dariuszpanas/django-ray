@@ -846,6 +846,10 @@ def _address_pinned_log_stream(
                     f"Ray State API redirected log request (HTTP {response.status_code}); "
                     "redirects are disabled for authenticated log streaming"
                 )
+            if response.status_code in (401, 403):
+                raise RayStateApiException(
+                    f"Ray State API authentication failed (HTTP {response.status_code})"
+                )
             if response.status_code != 200:
                 raise RayStateApiException(response.text)
             for chunk in response.iter_content(chunk_size=None):

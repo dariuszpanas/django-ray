@@ -22,6 +22,7 @@ from django.core.management.base import CommandError
 from django.db import connection, transaction
 
 from django_ray.conf.settings import get_settings as default_get_settings
+from django_ray.conf.targets import format_ray_authentication_error, is_ray_authentication_error
 from django_ray.execution_protocol import SUPPORTED_EXECUTION_PROTOCOL_RANGE, ExecutionProtocolRange
 from django_ray.lifecycle import (
     record_failure as default_record_failure,
@@ -75,6 +76,13 @@ from django_ray.worker import (
 )
 
 
+def _format_worker_ray_error(error: BaseException, *, target_key: str | None = None) -> str:
+    """Format a worker Ray error so auth failures stay actionable after redaction."""
+    if is_ray_authentication_error(error):
+        return format_ray_authentication_error(error, target_key=target_key)
+    return render_console_diagnostic(error)
+
+
 def initialize_ray_execution(command: Any) -> None:
     """Initialize Ray only after this process owns its database lease."""
     if command.execution_mode == "local":
@@ -86,7 +94,7 @@ def initialize_ray_execution(command: Any) -> None:
         except Exception as error:
             command.ray_core_runner = None
             command._schedule_ray_reconnect_backoff()
-            diagnostic = render_console_diagnostic(error)
+            diagnostic = _format_worker_ray_error(error)
             command.stdout.write(command.style.WARNING(f"Initial Ray init failed: {diagnostic}"))
             command.stdout.write("Will retry connection during operation...")
     elif command.execution_mode == "cluster":
@@ -99,7 +107,7 @@ def initialize_ray_execution(command: Any) -> None:
         except Exception as error:
             command.ray_core_runner = None
             command._schedule_ray_reconnect_backoff()
-            diagnostic = render_console_diagnostic(error)
+            diagnostic = _format_worker_ray_error(error)
             command.stdout.write(
                 command.style.WARNING(f"Initial cluster connection failed: {diagnostic}")
             )
@@ -261,18 +269,28 @@ def init_local_ray(command: Any) -> None:
 
     if not ray.is_initialized():
         command.stdout.write("Initializing local Ray instance...")
-        with command._preserve_shutdown_signal_handlers():
-            ray.init(
-                ignore_reinit_error=True,
-                dashboard_host="127.0.0.1",
-                dashboard_port=8265,
-                include_dashboard=True,
-                runtime_env={"env_vars": {"PYTHONPATH": os.pathsep.join(sys.path)}},
-                _system_config={
-                    "enable_timeline": True,
-                    "task_events_report_interval_ms": 100,
-                },
-            )
+        try:
+            with command._preserve_shutdown_signal_handlers():
+                ray.init(
+                    ignore_reinit_error=True,
+                    dashboard_host="127.0.0.1",
+                    dashboard_port=8265,
+                    include_dashboard=True,
+                    runtime_env={"env_vars": {"PYTHONPATH": os.pathsep.join(sys.path)}},
+                    _system_config={
+                        "enable_timeline": True,
+                        "task_events_report_interval_ms": 100,
+                    },
+                )
+        except PermissionError as error:
+            err_path = str(getattr(error, "filename", "") or "")
+            if ".ray" in err_path or ".ray" in str(error):
+                raise PermissionError(
+                    "Local Ray init failed due to filesystem permissions on ~/.ray "
+                    "(set HOME to a writable directory, supply pre-configured Ray auth "
+                    "via environment/path, or disable local Ray auth)"
+                ) from error
+            raise
         command.stdout.write(command.style.SUCCESS("Ray initialized"))
         command.stdout.write(command.style.SUCCESS("  Dashboard: http://127.0.0.1:8265"))
 
@@ -357,13 +375,22 @@ def init_cluster_ray(command: Any, address: str) -> None:
         rendered_address = render_console_diagnostic(address)
         command.stdout.write(f"Connecting to Ray cluster at {rendered_address}...")
         init_timeout = _ray_init_timeout_seconds(command)
-        with command._preserve_shutdown_signal_handlers():
-            _call_ray_init_with_timeout(
-                command,
-                address,
-                ray.init,
-                timeout_seconds=init_timeout,
-            )
+        try:
+            with command._preserve_shutdown_signal_handlers():
+                _call_ray_init_with_timeout(
+                    command,
+                    address,
+                    ray.init,
+                    timeout_seconds=init_timeout,
+                )
+        except TimeoutError as error:
+            if address.lower().startswith("ray://"):
+                raise TimeoutError(
+                    f"Ray init timed out after {init_timeout:g}s "
+                    "(if the Ray cluster requires authentication, verify RAY_AUTH_MODE "
+                    "and matching cluster auth configuration)"
+                ) from error
+            raise
     command.stdout.write(command.style.SUCCESS("Connected to Ray cluster"))
     resources = command._get_ray_cluster_resources_with_timeout(
         timeout_seconds=command._ray_health_check_timeout_seconds()
@@ -417,6 +444,32 @@ def schedule_ray_reconnect_backoff(command: Any) -> float:
     command._ray_reconnect_backoff_until = time_mod.monotonic() + delay
     command._ray_reconnect_delay = min(delay * 2.0, RAY_RECONNECT_MAX_DELAY_SECONDS)
     return delay
+
+
+def reset_ray_job_auth_backoff(command: Any) -> None:
+    """Clear Ray Job auth backoff after a verified authenticated submission."""
+    command._ray_job_auth_backoff_until = 0.0
+    command._ray_job_auth_backoff_delay = RAY_RECONNECT_INITIAL_DELAY_SECONDS
+
+
+def schedule_ray_job_auth_backoff(command: Any) -> float:
+    """Advance exponential claim cooldown after a Ray Job authentication rejection."""
+    time_mod = command_dep(command, "time", stdlib_time)
+    delay = float(
+        getattr(command, "_ray_job_auth_backoff_delay", RAY_RECONNECT_INITIAL_DELAY_SECONDS)
+    )
+    command._ray_job_auth_backoff_until = time_mod.monotonic() + delay
+    command._ray_job_auth_backoff_delay = min(delay * 2.0, RAY_RECONNECT_MAX_DELAY_SECONDS)
+    return delay
+
+
+def is_ray_job_auth_claim_ready(command: Any) -> bool:
+    """Return True when the Ray Job worker is not paused for an auth failure."""
+    backoff_until = float(getattr(command, "_ray_job_auth_backoff_until", 0.0))
+    if backoff_until <= 0.0:
+        return True
+    time_mod = command_dep(command, "time", stdlib_time)
+    return time_mod.monotonic() >= backoff_until
 
 
 def maybe_renew_lease_during_reconnect(
@@ -505,7 +558,7 @@ def check_ray_connection(command: Any) -> None:
         elif time_mod.monotonic() < command._ray_reconnect_backoff_until:
             return
     except Exception as e:
-        diagnostic = render_console_diagnostic(e)
+        diagnostic = _format_worker_ray_error(e)
         command.stdout.write(command.style.WARNING(f"\nRay connection lost: {diagnostic}"))
 
     command._reconnect_ray()
@@ -598,7 +651,7 @@ def reconnect_ray(command: Any) -> None:
 
         except Exception as e:
             elapsed_since_renewal += max(0.0, time_mod.monotonic() - attempt_started)
-            diagnostic = render_console_diagnostic(e)
+            diagnostic = _format_worker_ray_error(e)
             command.stdout.write(
                 command.style.WARNING(
                     f"  Reconnection attempt {attempt}/{max_retries} failed: {diagnostic}"
@@ -2466,6 +2519,17 @@ def _submit_pooled_task_to_ray(
                     expected_execution_generation=expected_execution_generation,
                 ):
                     return
+                if is_ray_authentication_error(exc):
+                    _handle_ray_job_auth_failure(
+                        command,
+                        task,
+                        exc,
+                        target_key=candidate.target_key,
+                        expected_worker_id=expected_worker_id,
+                        expected_attempt_number=expected_attempt_number,
+                        expected_execution_generation=expected_execution_generation,
+                    )
+                    return
                 command._fenced_handle_task_failure(
                     task,
                     error_message=f"Failed to submit to Ray: {materialize_exception_message(exc)}",
@@ -2539,6 +2603,9 @@ def _submit_pooled_task_to_ray(
 
             selector.record_success(candidate.target_key, candidate.canonical_ray_address)
             settled.add((candidate.target_key, candidate.canonical_ray_address))
+            reset_auth_backoff = getattr(command, "_reset_ray_job_auth_backoff", None)
+            if callable(reset_auth_backoff):
+                reset_auth_backoff()
             command.stdout.write(
                 command.style.SUCCESS(
                     f"  Task {task.pk} submitted as Ray job {handle.ray_job_id} "
@@ -2580,6 +2647,58 @@ def _submit_pooled_task_to_ray(
                 and (candidate.target_key, candidate.canonical_ray_address) not in settled
             ):
                 selector.release_probe(candidate.target_key, candidate.canonical_ray_address)
+
+
+def _handle_ray_job_auth_failure(
+    command: Any,
+    task: Any,
+    exc: BaseException,
+    *,
+    target_key: str | None,
+    expected_worker_id: str | None,
+    expected_attempt_number: int,
+    expected_execution_generation: int,
+) -> None:
+    """Handle a Ray Job authentication rejection without burning queued task attempts.
+
+    When running inside ``django_ray_worker`` (which provides
+    ``_handoff_unsubmitted_task``), return the unsubmitted claim to ``QUEUED``
+    and pause claiming with bounded exponential backoff so broken or rotating
+    credentials never exhaust ``MAX_TASK_ATTEMPTS`` across queued work.
+    """
+    auth_diag = format_ray_authentication_error(exc, target_key=target_key)
+    handoff = getattr(command, "_handoff_unsubmitted_task", None)
+    if callable(handoff):
+        scheduler = getattr(command, "_schedule_ray_job_auth_backoff", None)
+        delay = float(scheduler()) if callable(scheduler) else RAY_RECONNECT_INITIAL_DELAY_SECONDS
+        command.stdout.write(
+            command.style.ERROR(
+                f"  Task {task.pk} deferred ({auth_diag}); pausing Ray Job claims for {delay:g}s"
+            )
+        )
+        logger = getattr(command, "logger", None)
+        if logger is not None and callable(getattr(logger, "warning", None)):
+            logger.warning(
+                "Ray Job submission authentication rejected; handing off task and backing off",
+                task_pk=getattr(task, "pk", None),
+                target_key=target_key,
+                backoff_seconds=delay,
+                diagnostic=auth_diag,
+            )
+        if not getattr(command, "lease_ownership_lost", False):
+            handoff(task)
+        return
+
+    command._fenced_handle_task_failure(
+        task,
+        error_message=auth_diag,
+        error_traceback=None,
+        exception_type=safe_exception_type_name(exc),
+        retryable=None,
+        expected_claimed_by_worker=expected_worker_id,
+        expected_attempt_number=expected_attempt_number,
+        expected_execution_generation=expected_execution_generation,
+    )
 
 
 def submit_task_to_ray(command: Any, task: Any) -> None:
@@ -2818,6 +2937,17 @@ def submit_task_to_ray(command: Any, task: Any) -> None:
             return
         command.active_tasks.pop(task.pk, None)
         command.active_task_identities.pop(task.pk, None)
+        if is_ray_authentication_error(exc):
+            _handle_ray_job_auth_failure(
+                command,
+                task,
+                exc,
+                target_key=reserved_handle.ray_target_key,
+                expected_worker_id=expected_worker_id,
+                expected_attempt_number=expected_attempt_number,
+                expected_execution_generation=expected_execution_generation,
+            )
+            return
         command._fenced_handle_task_failure(
             task,
             error_message=f"Failed to submit to Ray: {materialize_exception_message(exc)}",
@@ -2889,6 +3019,9 @@ def submit_task_to_ray(command: Any, task: Any) -> None:
         )
         return
 
+    reset_auth_backoff = getattr(command, "_reset_ray_job_auth_backoff", None)
+    if callable(reset_auth_backoff):
+        reset_auth_backoff()
     command.stdout.write(
         command.style.SUCCESS(f"  Task {task.pk} submitted as Ray job {handle.ray_job_id}")
     )

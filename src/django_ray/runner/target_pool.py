@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from django_ray.conf.defaults import DEFAULTS
-from django_ray.conf.targets import RayTargetConfig
+from django_ray.conf.targets import RayTargetConfig, is_ray_authentication_error
 from django_ray.runner.errors import TargetPoolUnavailableError
 
 _TRANSIENT_GATEWAY_STATUS_CODES = frozenset({502, 503, 504})
@@ -120,6 +120,8 @@ def is_failover_eligible_pre_submit_error(exc: BaseException) -> bool:
         requests = None  # type: ignore[assignment]
 
     if _has_tls_error_in_chain(exc, requests_mod=requests):
+        return False
+    if is_ray_authentication_error(exc):
         return False
 
     if requests is not None:

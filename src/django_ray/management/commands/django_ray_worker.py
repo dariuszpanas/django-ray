@@ -254,6 +254,8 @@ class Command(BaseCommand):
         self.drain_timed_out = False
         self._ray_reconnect_backoff_until = 0.0
         self._ray_reconnect_delay = _RAY_RECONNECT_INITIAL_DELAY_SECONDS
+        self._ray_job_auth_backoff_until = 0.0
+        self._ray_job_auth_backoff_delay = _RAY_RECONNECT_INITIAL_DELAY_SECONDS
         self._ray_backend_queue_configuration: _RayBackendQueueConfiguration | None = None
         self._ray_job_queue_affinity: _RayJobQueueAffinity | None = None
         self._lease_policy_seconds: int | None = None
@@ -680,6 +682,15 @@ class Command(BaseCommand):
 
     def _schedule_ray_reconnect_backoff(self) -> float:
         return dispatcher.schedule_ray_reconnect_backoff(self)
+
+    def _reset_ray_job_auth_backoff(self) -> None:
+        dispatcher.reset_ray_job_auth_backoff(self)
+
+    def _schedule_ray_job_auth_backoff(self) -> float:
+        return dispatcher.schedule_ray_job_auth_backoff(self)
+
+    def _is_ray_job_auth_claim_ready(self) -> bool:
+        return dispatcher.is_ray_job_auth_claim_ready(self)
 
     def _maybe_renew_lease_during_reconnect(
         self,

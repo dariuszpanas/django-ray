@@ -19,6 +19,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django_ray.conf.settings import get_settings
 from django_ray.conf.targets import (
     decode_target_pool,
+    format_ray_authentication_error,
+    is_ray_authentication_error,
     iter_target_trusted_addresses,
     parse_targets_config,
     resolve_target_http_policy,
@@ -1210,6 +1212,7 @@ class RayJobRunner(BaseRunner):
             trust_identity=trust_identity,
         )
         request_started = False
+        client: Any | None = None
         try:
             with snapshot_local_runtime_env(runtime_env) as immutable_snapshot:
                 snapshot_runtime_env_identity = runtime_env_plan_identity(
@@ -1290,7 +1293,7 @@ class RayJobRunner(BaseRunner):
 
                 # The canonical request and its durable binding are complete
                 # before a Ray client is opened or any RuntimeEnv is uploaded.
-                client: Any | None = None
+                client = None
                 try:
                     verify_pooled = (
                         _wrap_pre_submit_target_error
@@ -1319,7 +1322,10 @@ class RayJobRunner(BaseRunner):
                         client._upload_working_dir_if_needed(submitted_spec)
                         client._upload_py_modules_if_needed(submitted_spec)
                 except Exception as pre_submit_exc:
-                    if client is not None and is_failover_eligible_pre_submit_error(pre_submit_exc):
+                    if client is not None and (
+                        is_failover_eligible_pre_submit_error(pre_submit_exc)
+                        or is_ray_authentication_error(pre_submit_exc)
+                    ):
                         _evict_job_client(client)
                     if _wrap_pre_submit_target_error and is_failover_eligible_pre_submit_error(
                         pre_submit_exc
@@ -1373,6 +1379,10 @@ class RayJobRunner(BaseRunner):
                     returned_submission_id = client.submit_job(**submit_kwargs)
         except Exception as exc:
             if request_started:
+                if is_ray_authentication_error(exc):
+                    if client is not None:
+                        _evict_job_client(client)
+                    raise
                 raise RayJobSubmissionUncertainError(
                     handle.ray_job_id,
                     f"submission request or post-request cleanup raised "
@@ -1435,12 +1445,19 @@ class RayJobRunner(BaseRunner):
                 ),
             )
         except Exception as e:
-            if client is not None and isinstance(e, (ConnectionError, TimeoutError, OSError)):
+            auth_error = is_ray_authentication_error(e)
+            if client is not None and (
+                isinstance(e, (ConnectionError, TimeoutError, OSError)) or auth_error
+            ):
                 _evict_job_client(client)
             return JobInfo(
                 job_id=handle.ray_job_id,
                 status=JobStatus.UNKNOWN,
-                message=materialize_exception_message(e),
+                message=(
+                    format_ray_authentication_error(e, target_key=handle.ray_target_key)
+                    if auth_error
+                    else materialize_exception_message(e)
+                ),
             )
 
     def cancel(self, handle: SubmissionHandle) -> bool:
@@ -1469,9 +1486,16 @@ class RayJobRunner(BaseRunner):
                 "Ray Job was not running when the stop request arrived",
             )
         except Exception as exc:
+            auth_error = is_ray_authentication_error(exc)
+            if isinstance(exc, (ConnectionError, TimeoutError, OSError)) or auth_error:
+                _evict_job_client(client)
             return CancellationOutcome(
                 CancellationOutcomeStatus.INDETERMINATE,
-                f"Ray Job stop request raised {materialize_exception_text(exc)}",
+                (
+                    format_ray_authentication_error(exc, target_key=handle.ray_target_key)
+                    if auth_error
+                    else f"Ray Job stop request raised {materialize_exception_text(exc)}"
+                ),
             )
 
     def cancel_with_status(self, handle: SubmissionHandle) -> CancellationOutcome:
@@ -1481,12 +1505,17 @@ class RayJobRunner(BaseRunner):
         except Exception as exc:
             return CancellationOutcome(
                 CancellationOutcomeStatus.INDETERMINATE,
-                f"Ray Job stop request raised {materialize_exception_text(exc)}",
+                (
+                    format_ray_authentication_error(exc, target_key=handle.ray_target_key)
+                    if is_ray_authentication_error(exc)
+                    else f"Ray Job stop request raised {materialize_exception_text(exc)}"
+                ),
             )
         return self.cancel_prepared_with_status(handle, client)
 
     def get_logs(self, handle: SubmissionHandle) -> str | None:
         """Get logs from a Ray job."""
+        client: Any | None = None
         try:
             client = (
                 self._get_client(handle.ray_address, target_key=handle.ray_target_key)
@@ -1495,7 +1524,12 @@ class RayJobRunner(BaseRunner):
             )
             with _bounded_control_requests(client):
                 return client.get_job_logs(handle.ray_job_id)
-        except Exception:
+        except Exception as exc:
+            if client is not None and (
+                isinstance(exc, (ConnectionError, TimeoutError, OSError))
+                or is_ray_authentication_error(exc)
+            ):
+                _evict_job_client(client)
             return None
 
 

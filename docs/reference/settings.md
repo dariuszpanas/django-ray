@@ -299,8 +299,17 @@ Named Ray target definitions for multi-cluster environments. Each key must match
   headless clusters.
 - `STATE_API_ADDRESS` (optional): Explicit HTTP(S) Ray State/Log API base URL.
 - `HEADERS` (optional): Runtime-only mapping of HTTP headers (such as per-cluster bearer
-  tokens) sent exclusively to that target. Credentials are never persisted to the database
-  and are omitted from `repr()` output.
+  tokens or proxy headers) sent exclusively to that target. Credentials are never persisted
+  to the database and are omitted from `repr()` output.
+- `AUTH_TOKEN` (optional): Runtime-only Ray bearer token string formatted as
+  `Authorization: Bearer <token>` on Job Submission, State API, and Log API requests for
+  this target. Omitted from `repr()` output; mutually exclusive with `AUTH_TOKEN_PATH` and
+  an explicit `Authorization` entry in `HEADERS`.
+- `AUTH_TOKEN_PATH` (optional): Path to a file containing the target's Ray bearer token
+  (trailing whitespace stripped). Read fresh on client creation and HTTP policy resolution
+  so mounted Kubernetes/Vault secret rotations take effect immediately without restarting
+  workers or web processes. Mutually exclusive with `AUTH_TOKEN` and an explicit
+  `Authorization` entry in `HEADERS`.
 - `TLS_VERIFY` (optional, default `True`): `True`, `False`, or a CA certificate bundle
   path. Setting `TLS_VERIFY=False` emits Django system check warning `django_ray.W004`.
 - `WEIGHT` (optional, default `1`): Integer target weight in `1..10000` for smooth
