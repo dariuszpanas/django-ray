@@ -969,7 +969,9 @@ def _resolve_execution_live_target(
          the target's effective State API address and HTTP policy (failing
          closed on conflicting matches so credentials never bleed).
        - Otherwise, if it is an explicit HTTP(S) address (e.g. legacy
-         ``OPTIONS["RAY_ADDRESS"]`` in ``ray_job`` mode), return
+         ``OPTIONS["RAY_ADDRESS"]`` in ``ray_job`` mode), preserve global
+         ``RAY_STATE_API_ADDRESS`` when ``execution.ray_address`` matches
+         global ``DJANGO_RAY["RAY_ADDRESS"]``; otherwise return
          ``(execution.ray_address, None)`` so the pinned client queries that
          exact head rather than global ``RAY_STATE_API_ADDRESS``.
        - Otherwise (e.g. legacy single-cluster ``ray://...``, ``auto``, or
@@ -1010,6 +1012,18 @@ def _resolve_execution_live_target(
                 return None, matches[0].key
 
     if _is_http_address(raw_address):
+        global_state_api = config.get("RAY_STATE_API_ADDRESS")
+        global_ray_address = config.get("RAY_ADDRESS")
+        if (
+            isinstance(global_state_api, str)
+            and global_state_api
+            and isinstance(global_ray_address, str)
+            and global_ray_address
+        ):
+            canonical_exec = canonical_target_address(raw_address)
+            canonical_global = canonical_target_address(global_ray_address)
+            if canonical_exec is not None and canonical_exec == canonical_global:
+                return None, None
         return raw_address, None
     return None, None
 
