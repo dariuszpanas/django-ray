@@ -1334,7 +1334,7 @@ def test_target_probe_compatibility_classification_and_result_semantics(
     runtime = att.RayRuntimeVersion(
         ray_major=2,
         ray_minor=60,
-        ray_patch=0,
+        ray_patch=1,
         python_implementation="cpython",
         python_major=3,
         python_minor=12,
@@ -1437,7 +1437,7 @@ def test_target_probe_compatibility_classification_and_result_semantics(
         probe_mod._classify_ray_target_execution_compatibility(
             expectation=expectation,
             attestation=attestation,
-            observed_target=_make_obs(rt=att.RayRuntimeVersion(2, 60, 0, "pypy", 3, 12, 0)),
+            observed_target=_make_obs(rt=att.RayRuntimeVersion(2, 60, 1, "pypy", 3, 12, 0)),
         )
         is tc.TargetExecutionCompatibilityReason.PYTHON_IMPLEMENTATION_MISMATCH
     )
@@ -1445,7 +1445,7 @@ def test_target_probe_compatibility_classification_and_result_semantics(
         probe_mod._classify_ray_target_execution_compatibility(
             expectation=expectation,
             attestation=attestation,
-            observed_target=_make_obs(rt=att.RayRuntimeVersion(2, 60, 0, "cpython", 3, 13, 0)),
+            observed_target=_make_obs(rt=att.RayRuntimeVersion(2, 60, 1, "cpython", 3, 13, 0)),
         )
         is tc.TargetExecutionCompatibilityReason.PYTHON_VERSION_MISMATCH
     )
