@@ -418,3 +418,21 @@ def test_profile_uses_fixed_generic_ray_and_postgresql_images():
             assert resource["spec"]["type"] == "ClusterIP"
             assert resource["spec"]["clusterIP"] == "None"
             assert not set(resource["spec"]) & {"externalIPs", "externalName"}
+
+
+def test_profile_enables_ray_token_auth_across_both_generations():
+    inventory = resources()
+    config = inventory["ConfigMap", "application-config"]["data"]
+    assert config["RAY_AUTH_MODE"] == "token"
+    assert "RAY_AUTH_TOKEN" in CREDENTIAL_KEYS
+    for resource in inventory.values():
+        for template, _ in templates(resource):
+            spec = template["spec"]
+            for container in spec["containers"] + spec.get("initContainers", []):
+                env_from = container.get("envFrom", [])
+                if container["name"] in {"postgres", "ray-tmp"}:
+                    assert {"configMapRef": {"name": "application-config"}} not in env_from
+                    assert {"secretRef": {"name": "application-credentials"}} not in env_from
+                else:
+                    assert {"configMapRef": {"name": "application-config"}} in env_from
+                    assert {"secretRef": {"name": "application-credentials"}} in env_from

@@ -176,6 +176,8 @@ def test_proxy_enforces_origin_credentials_read_only_and_cleanup(
         def close(self):
             closed.append(True)
 
+    monkeypatch.delenv("RAY_AUTH_MODE", raising=False)
+    monkeypatch.delenv("RAY_AUTH_TOKEN", raising=False)
     monkeypatch.setattr(dashboard_proxy, "LISTEN_PORT", 0)
     monkeypatch.setattr(dashboard_proxy, "MAX_RESPONSE_BYTES", 32)
     monkeypatch.setattr(dashboard_proxy.http.client, "HTTPConnection", Upstream)
@@ -212,6 +214,66 @@ def test_proxy_enforces_origin_credentials_read_only_and_cleanup(
     assert closed
     with pytest.raises(OSError):
         original_connection("127.0.0.1", port, timeout=2).connect()
+
+
+@pytest.mark.parametrize(
+    "mode, token, expected_auth",
+    [
+        ("token", "pod-cluster-token", "Bearer pod-cluster-token"),
+        ("TOKEN", "  pod-cluster-token  ", "Bearer pod-cluster-token"),
+        ("disabled", "pod-cluster-token", None),
+        ("token", "", None),
+        ("token", "bad\r\ntoken", None),
+    ],
+)
+def test_proxy_attaches_only_valid_pod_ray_token_and_drops_client_credentials(
+    monkeypatch, mode, token, expected_auth
+):
+    original_connection = http.client.HTTPConnection
+    calls = []
+    response = io.BytesIO(b'{"result":true}')
+    response.status = 200
+    response.getheader = lambda name, default=None: (
+        "application/json" if name == "Content-Type" else default
+    )
+
+    class Upstream:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("ray-head", 8265, 5)
+
+        def request(self, method, path, headers):
+            calls.append((method, path, headers))
+
+        def getresponse(self):
+            return response
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv("RAY_AUTH_MODE", mode)
+    monkeypatch.setenv("RAY_AUTH_TOKEN", token)
+    monkeypatch.setattr(dashboard_proxy, "LISTEN_PORT", 0)
+    monkeypatch.setattr(dashboard_proxy.http.client, "HTTPConnection", Upstream)
+    with dashboard_proxy.dashboard_proxy() as base:
+        port = urlsplit(base).port
+        connection = original_connection("127.0.0.1", port, timeout=2)
+        try:
+            connection.request(
+                "GET",
+                "/ray/api/v0/tasks?limit=1",
+                headers={"Cookie": "sessionid=private", "Authorization": "Bearer client-private"},
+            )
+            result = connection.getresponse()
+            assert result.status == 200
+            assert result.getheader("Authorization") is None
+            assert result.getheader("Set-Cookie") is None
+            assert result.read() == b'{"result":true}'
+        finally:
+            connection.close()
+    expected_headers = {"Accept-Encoding": "identity"}
+    if expected_auth is not None:
+        expected_headers["Authorization"] = expected_auth
+    assert calls == [("GET", "/api/v0/tasks?limit=1", expected_headers)]
 
 
 @pytest.mark.parametrize(

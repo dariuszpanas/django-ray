@@ -33,7 +33,9 @@ def opener_for(*responses):
     return opener
 
 
-def test_three_fixed_loopback_queries_retain_only_allowlisted_scalar_evidence():
+def test_three_fixed_loopback_queries_retain_only_allowlisted_scalar_evidence(monkeypatch):
+    monkeypatch.delenv("RAY_AUTH_MODE", raising=False)
+    monkeypatch.delenv("RAY_AUTH_TOKEN", raising=False)
     actor = {"actor_id": "actor", "class_name": "WorkflowProgressActor", "state": "ALIVE"}
     task = {
         "task_id": "task",
@@ -181,3 +183,45 @@ def test_main_prints_one_bounded_json_document_even_without_evidence(monkeypatch
     assert output.count("\n") == 1
     assert json.loads(output) == receipt
     assert len(output.encode()) <= diagnostic.OUTPUT_MAX_BYTES
+
+
+def test_token_auth_attaches_bearer_header_without_leaking_token(monkeypatch):
+    from urllib.request import Request
+
+    monkeypatch.setenv("RAY_AUTH_MODE", "token")
+    monkeypatch.setenv("RAY_AUTH_TOKEN", "head-secret-token")
+    opener = opener_for(*(envelope([]) for _ in range(3)))
+    receipt = diagnostic.collect(opener)
+    assert receipt["status"] == "available"
+    assert b"head-secret-token" not in diagnostic.encode(receipt)
+    assert opener.open.call_count == 3
+    for call, (kind, key, value) in zip(
+        opener.open.call_args_list, diagnostic.QUERIES, strict=True
+    ):
+        request = call.args[0]
+        assert isinstance(request, Request)
+        url = urlsplit(request.full_url)
+        assert (url.scheme, url.netloc, url.path) == ("http", "127.0.0.1:8265", f"/api/v0/{kind}")
+        assert request.get_header("Authorization") == "Bearer head-secret-token"
+        expected = {"limit": ["32"], "timeout": ["2"], "detail": ["true"]}
+        if key:
+            expected.update(filter_keys=[key], filter_predicates=["="], filter_values=[value])
+        assert parse_qs(url.query) == expected
+        assert call.kwargs == {"timeout": 3}
+
+
+@pytest.mark.parametrize(
+    "mode, token",
+    [
+        ("disabled", "head-secret-token"),
+        ("token", ""),
+        ("token", "bad\r\ntoken"),
+    ],
+)
+def test_non_token_or_invalid_token_omits_auth_header(monkeypatch, mode, token):
+    monkeypatch.setenv("RAY_AUTH_MODE", mode)
+    monkeypatch.setenv("RAY_AUTH_TOKEN", token)
+    opener = opener_for(*(envelope([]) for _ in range(3)))
+    receipt = diagnostic.collect(opener)
+    assert receipt["status"] == "available"
+    assert all(isinstance(call.args[0], str) for call in opener.open.call_args_list)

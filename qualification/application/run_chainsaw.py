@@ -69,6 +69,7 @@ CREDENTIAL_KEYS = (
     "DATABASE_PASSWORD",
     "DJANGO_RAY_QUALIFICATION_ENCRYPTION_KEY",
     "DJANGO_SUPERUSER_PASSWORD",
+    "RAY_AUTH_TOKEN",
 )
 RECEIPTS = {
     "django-web": ("setup", ("setup",)),
