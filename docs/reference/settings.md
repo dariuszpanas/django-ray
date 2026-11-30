@@ -316,7 +316,9 @@ Every configured `RAY_ADDRESS` and `STATE_API_ADDRESS` in `TARGETS` is automatic
 registered in the trusted Ray address allowlist, and named targets use isolated HTTP
 client pools and headers so ambient Ray tokens cannot bleed across clusters. Reference
 named targets from a Django task backend via `TASKS[alias]["OPTIONS"]["RAY_TARGETS"]`
-(mutually exclusive with `OPTIONS["RAY_ADDRESS"]`).
+(mutually exclusive with `OPTIONS["RAY_ADDRESS"]`). See
+[Multi-Cluster and Headless GPU Deployments](../deployment/multi-cluster.md) for
+multi-cluster topologies, headless GPU boundaries, live draining, and Prometheus labeling.
 
 ```python
 "TARGETS": {
@@ -1229,10 +1231,15 @@ RAY_DASHBOARD_URL = os.environ.get("RAY_DASHBOARD_URL")
 ```
 
 Missing, empty or invalid values leave job identifiers visible without clickable links.
+For named multi-cluster targets (`DJANGO_RAY["TARGETS"]`), Django Admin resolves links
+strictly from `TARGETS[target_key]["DASHBOARD_URL"]` (showing a target-specific unavailable
+hint when `None` or omitted rather than falling back to this global setting); this global
+setting applies only to single-cluster or unnamed targets.
 For local development with a port-forward, explicitly set `http://localhost:8265`.
 Upgrading from 0.5.0: the implicit localhost fallback has been removed. Set this
 value explicitly to retain local links; the bundled sample already supplies it.
-See [Kubernetes dashboard access](../deployment/kubernetes.md#ray-dashboard-links-from-django-admin).
+See [Kubernetes dashboard access](../deployment/kubernetes.md#ray-dashboard-links-from-django-admin)
+and [Multi-Cluster and Headless GPU Deployments](../deployment/multi-cluster.md#multi-cluster-observability).
 
 In the sample Kubernetes evaluation manifests every Service is `ClusterIP`, accessed through
 explicit loopback port-forwards:

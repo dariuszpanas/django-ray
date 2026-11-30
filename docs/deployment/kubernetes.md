@@ -52,7 +52,11 @@ First verify the dashboard root loads, then open a submitted task's Admin link. 
 Ray job may no longer be visible even while its durable Django history remains available.
 
 Without a valid explicit URL, Admin displays a configuration message. The bundled sample
-still supplies explicit local URLs; adapt those when deploying your own application.
+still supplies explicit local URLs; adapt those when deploying your own application. For
+multi-cluster deployments using named `DJANGO_RAY["TARGETS"]`, configure `DASHBOARD_URL`
+per target (`None` for headless clusters without a browser ingress) instead of relying on a
+single global `RAY_DASHBOARD_URL`; see
+[Multi-Cluster and Headless GPU Deployments](multi-cluster.md).
 
 ## Local Evaluation Quick Start
 
@@ -715,7 +719,10 @@ snapshot from the authenticated Django application endpoint. The `django_ray_wor
 task-manager processes do not run an HTTP server or a per-process metrics exporter; their
 durable task and lease state is already represented by the application endpoint. Do not
 scrape those pods at port 8000 unless the deployment adds a real, explicitly secured
-exporter.
+exporter. When scraping multiple Ray clusters into one Prometheus and Grafana stack, attach
+a distinct `ray_cluster` label per cluster rather than reusing the single-cluster sample
+manifest unmodified; see
+[Prometheus and Grafana per-cluster labeling](multi-cluster.md#prometheus-and-grafana-per-cluster-labeling).
 
 After a fresh deployment, verify that each supported scrape pool has at least one healthy
 target and that the removed `django-ray-worker` pool is absent:

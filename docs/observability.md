@@ -279,7 +279,11 @@ node = get_workflow_node_snapshot(
 
 If the Ray State API is unavailable, the response keeps the durable node and reports a
 stable unavailable status. It does not turn a live-data outage into loss of durable task
-visibility.
+visibility. For multi-cluster executions (`execution.ray_target_key` or per-attempt
+`execution.ray_address`), `get_workflow_node_snapshot()` resolves the target's
+`STATE_API_ADDRESS`, runtime-only `HEADERS`, and `TLS_VERIFY` via env-var-pinned clients
+so ambient `RAY_ADDRESS` / `RAY_API_SERVER_ADDRESS` variables cannot hijack queries. See
+[Multi-Cluster Observability](deployment/multi-cluster.md#multi-cluster-observability).
 
 The pre-existing testproject `/nodes/{node_id}` live adapter is removed in 0.4.0. Its
 HTTP replacement is the durable indexed `/node-detail?node_id=...` reader after the
@@ -433,7 +437,10 @@ applications should not parse arbitrary error text into labels.
 Rendering uses a fixed number of aggregate queries, but those aggregates still scan
 retained task and attempt history. Use a conventional 30-60 second scrape interval,
 apply database retention appropriate to the deployment, and measure query cost before
-shortening that interval on a large history table.
+shortening that interval on a large history table. In multi-cluster deployments, scrape
+`/api/metrics` once against the shared database and attach distinct `ray_cluster` labels to
+each Ray head/worker scrape job on port `8080` so Grafana dashboards filter cleanly per
+cluster; see [Prometheus and Grafana per-cluster labeling](deployment/multi-cluster.md#prometheus-and-grafana-per-cluster-labeling).
 
 ## Mounting Metrics Safely
 
