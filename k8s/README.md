@@ -3,12 +3,12 @@
 This directory contains Kustomize manifests for local django-ray evaluation and maintainer
 integration validation.
 
-The unreleased 0.8.0 deployment baseline uses Ray 2.60.0 on Python 3.12. Keep the
+The unreleased 0.8.0 deployment baseline uses Ray 2.60.1 on Python 3.12. Keep the
 task-manager package, Ray head, workers, and Ray Data profile on the same reviewed
 tuple. The manifests set `RAY_AUTH_MODE=token` and supply the same existing Secret
 to participating processes; preserve both when customizing the topology. A version
 bump does not establish a passing deployment or coordinated upgrade. Follow the
-[Ray 2.60 review](../docs/compatibility.md#ray-2600-baseline-for-080) and
+[Ray 2.60 review](../docs/compatibility.md#ray-2601-baseline-for-080) and
 [qualification trigger matrix](../docs/deployment/local-kuberay-gate.md).
 
 > **Evaluation only:** `k8s/base` and every tracked overlay are not production-ready. All

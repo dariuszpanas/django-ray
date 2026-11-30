@@ -1,11 +1,11 @@
 # Ray ecosystem support
 
-The django-ray 0.8.0 baseline requires `ray[default]>=2.60.0`, retaining
+The django-ray 0.8.0 baseline requires `ray[default]>=2.60.1`, retaining
 the existing ecosystem boundaries. That base dependency supports
 django-ray's Ray Core, Ray Client, Ray Jobs, Dashboard, and State API paths. It does
 not turn every optional Ray library into a tested django-ray integration.
 
-A base-install probe (first recorded on Ray 2.56.0 and retained on the 2.60.0 floor) confirmed that `ray`,
+A base-install probe (first recorded on Ray 2.56.0 and retained on the 2.60.1 floor) confirmed that `ray`,
 `ray.job_submission`, and `ray.dag` import. The base environment did not provide a
 usable Data, Train, Tune, RLlib, or Serve path without component dependencies. The
 former `ray.workflow` package is removed. Importing `ray.dag` also does not make the
@@ -20,10 +20,10 @@ them, using the same Ray version as the cluster.
 ## Ray 2.60 changes and limits
 
 The package minimum, contributor lock, deployment images, and Data recipe advance
-together to Ray 2.60.0. Keep task managers, Job drivers, head, and workers on matching
+together to Ray 2.60.1. Keep task managers, Job drivers, head, and workers on matching
 Ray/Python versions and follow the coordinated Beta upgrade procedure. This baseline
 update does not certify the new tuple; current-source Linux and deployed qualification
-must pass before release acceptance. See the [Ray 2.60 review](compatibility.md#ray-2600-baseline-for-080).
+must pass before release acceptance. See the [Ray 2.60 review](compatibility.md#ray-2601-baseline-for-080).
 
 Ray 2.60 adds RuntimeEnv delivery forms and repairs Core object/lineage handling,
 runtime-env-agent cleanup, and Client reconnect chunk replay. Its Data defaults change
@@ -84,7 +84,7 @@ namespace which happens to import has all dependencies required for real work.
 | **Ray Jobs** | **Install:** `ray[default]`; base import **yes**.<br>**Status:** First-class django-ray execution path. |
 | **Dashboard and State APIs** | **Install:** `ray[default]`; base import **yes**.<br>**Status:** Live diagnostics only. |
 | **Ray Workflows** | **Install:** no supported install; **removed upstream**.<br>**Status:** Unrelated to django-ray workflows. |
-| **Ray Data** | **Install:** the bundled recipe pins `ray[data]==2.60.0`; base does not guarantee a usable path.<br>**Status:** Shipped application-owned Ray Job recipe; the new tuple needs current-source Linux qualification. |
+| **Ray Data** | **Install:** the bundled recipe pins `ray[data]==2.60.1`; base does not guarantee a usable path.<br>**Status:** Shipped application-owned Ray Job recipe; the new tuple needs current-source Linux qualification. |
 | **Ray Train** | **Install:** matching `ray[train]` plus a framework; base does not guarantee a usable path.<br>**Status:** Documented application-owned workload; untested. |
 | **Ray Tune** | **Install:** matching `ray[tune]` plus trainable/search dependencies; base does not guarantee a usable path.<br>**Status:** Documented application-owned workload; untested. |
 | **RLlib** | **Install:** matching `ray[rllib]` plus framework/environment dependencies; base does not guarantee a usable path.<br>**Status:** Documented application-owned workload; untested. |

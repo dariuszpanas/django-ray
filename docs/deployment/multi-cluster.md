@@ -365,7 +365,7 @@ invariants:
    HTTPS, S3, or GCS reachable from every cluster in the pool rather than a
    single-cluster filesystem path (`file://...`).
 4. **Coordinated Python, Ray, and `django-ray` versions**: Keep matching Python
-   minor versions (`3.12`–`3.14`), Ray versions (`>= 2.60.0`), `django-ray`
+   minor versions (`3.12`–`3.14`), Ray versions (`>= 2.60.1`), `django-ray`
    versions, and application code revisions across every cluster in the same
    target pool so any task or retry executes identically regardless of which
    head claims it.

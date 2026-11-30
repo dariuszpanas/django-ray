@@ -69,7 +69,7 @@ def _runtime(**changes: object) -> RayRuntimeVersion:
     values: dict[str, object] = {
         "ray_major": 2,
         "ray_minor": 60,
-        "ray_patch": 0,
+        "ray_patch": 1,
         "python_implementation": "cpython",
         "python_major": 3,
         "python_minor": 12,

@@ -20,7 +20,7 @@ its HTTP API are examples and are not installed as public django-ray APIs.
   versioned task services, bounded metrics, live admin updates, and optional Ray data.
 - [Compatibility](https://django-ray.readthedocs.io/en/latest/compatibility/):
   supported Python, Django, Ray, CI, and platform policy; 0.8.0 raises
-  the Ray minimum to 2.60.0 while Python 3.15 remains preparation-only.
+  the Ray minimum to 2.60.1 while Python 3.15 remains preparation-only.
 - [Stability and deprecation](https://django-ray.readthedocs.io/en/latest/stability/):
   candidate 1.0 public contract, experimental boundary, and deprecation policy.
 - [1.0 readiness](https://django-ray.readthedocs.io/en/latest/one-zero-readiness/):
@@ -88,7 +88,7 @@ its HTTP API are examples and are not installed as public django-ray APIs.
 - **Day-2 operations & observability**:
   - Fail-loud result retrieval: `RayTaskBackend.get_result()` returns a `RayTaskResult` whose `.return_value` raises `ResultUnavailableError` for digest-only `oversize://` stubs or unreadable external payloads (never silent `None`), and `.args`/`.kwargs` raise `InputPayloadUnavailableError` on failed input loads.
   - Read-only diagnostics & retention: `django_ray_doctor` exits `0` when all 7 required checks pass (`deferred_sections` lists out-of-scope remote probes), `django_ray_replay <task_id>` replays persisted tasks locally (`--dry-run` / `--pdb`) without mutating DB rows, and `django_ray_purge_executions` purges aged terminal executions, attempts, inactive leases, and unshared external result blobs.
-  - Opt-in tracing & cached metrics: core `django-ray` pins `opentelemetry-api>=1.45.1` only as a transitive security floor for `ray[default]>=2.60.0`; install `django-ray[otel]` for `opentelemetry-sdk` and set `DJANGO_RAY["TRACING_ENABLED"] = True` (plus `TRACING_SAMPLE_RATE`, `TRACING_MAX_WORKFLOW_NODE_SPANS`) to emit redacted, W3C-correlated lifecycle spans via `emit_task_lifecycle_span`. `METRICS_CACHE_TTL_SECONDS` (default `5.0`) caches Prometheus snapshots.
+  - Opt-in tracing & cached metrics: core `django-ray` pins `opentelemetry-api>=1.45.1` only as a transitive security floor for `ray[default]>=2.60.1`; install `django-ray[otel]` for `opentelemetry-sdk` and set `DJANGO_RAY["TRACING_ENABLED"] = True` (plus `TRACING_SAMPLE_RATE`, `TRACING_MAX_WORKFLOW_NODE_SPANS`) to emit redacted, W3C-correlated lifecycle spans via `emit_task_lifecycle_span`. `METRICS_CACHE_TTL_SECONDS` (default `5.0`) caches Prometheus snapshots.
 - **KubeRay (fixed and autoscaled) and multi-cluster**:
   - Bake heavy dependencies into the Ray image and deliver code via pre-built immutable `working_dir` archives (HTTPS, S3, GCS, or a shared read-only volume) in `RUNTIME_ENV_PROFILES` rather than live per-task `pip` installs to avoid cold-start penalties on autoscaled Ray nodes.
   - Use S3 or GCS external storage with disjoint `inputs` (read-only on Ray pods) and `results` (read-write on Ray pods) prefixes rather than RWX PVCs on cloud clusters.

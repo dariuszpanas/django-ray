@@ -1821,7 +1821,7 @@ def test_released_v040_image_build_preserves_source_and_aligns_ray(
     )
     assert dockerfile.read_text(encoding="utf-8") == "FROM scratch\n"
     handoff_dockerfile = (tmp_path / "released-v040-handoff.Dockerfile").read_text(encoding="utf-8")
-    assert '--no-cache-dir "ray[default]==2.60.0" && python -m pip check' in handoff_dockerfile
+    assert '--no-cache-dir "ray[default]==2.60.1" && python -m pip check' in handoff_dockerfile
     assert "--no-deps" not in handoff_dockerfile
     assert (tmp_path / "released-v040-handoff.Dockerfile.dockerignore").read_text() == "*\n!src/\n"
     assert inspect_call == ("image", "inspect", gate.evidence.released_v040_image_tag)
@@ -1914,7 +1914,7 @@ def test_image_builds_discover_one_ray_python_and_align_only_application_images(
         "--entrypoint",
         "python",
         "--",
-        "rayproject/ray:2.60.0-py312",
+        "rayproject/ray:2.60.1-py312",
         "-I",
         "-S",
         "-B",
@@ -1930,7 +1930,7 @@ def test_image_builds_discover_one_ray_python_and_align_only_application_images(
     python_probes = [call for call in calls if call[0] == "run"]
     assert len(python_probes) == 3
     assert {call[call.index("--") + 1] for call in python_probes} == {
-        "rayproject/ray:2.60.0-py312",
+        "rayproject/ray:2.60.1-py312",
         gate.evidence.app_tag,
         gate.evidence.released_v040_image_tag,
     }

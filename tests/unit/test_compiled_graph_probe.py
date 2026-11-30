@@ -1036,7 +1036,7 @@ def test_native_probe_helpers_cover_driver_nested_and_teardown_paths(monkeypatch
         events.append(("kill", (type(actor).__name__, no_restart)))
 
     fake_ray = types.ModuleType("ray")
-    fake_ray.__version__ = "2.60.0-test"  # type: ignore[attr-defined]
+    fake_ray.__version__ = "2.60.1-test"  # type: ignore[attr-defined]
     fake_ray.is_initialized = lambda: initialized["state"]  # type: ignore[attr-defined]
     fake_ray.init = fake_init  # type: ignore[attr-defined]
     fake_ray.shutdown = fake_shutdown  # type: ignore[attr-defined]
@@ -1052,7 +1052,7 @@ def test_native_probe_helpers_cover_driver_nested_and_teardown_paths(monkeypatch
 
     # 1. DIRECT_DRIVER initializes local 2-CPU Ray, runs graph, and shuts down.
     direct = probe._run_native_probe(CompiledGraphTopology.DIRECT_DRIVER)
-    assert direct == {"ray_version": "2.60.0-test", "result_verified": True}
+    assert direct == {"ray_version": "2.60.1-test", "result_verified": True}
     assert (
         "init",
         {"num_cpus": 2, "include_dashboard": False, "logging_level": logging.ERROR},
@@ -1063,7 +1063,7 @@ def test_native_probe_helpers_cover_driver_nested_and_teardown_paths(monkeypatch
     # 2. RAY_JOB_DRIVER initializes with address="auto".
     events.clear()
     job_driver = probe._run_native_probe(CompiledGraphTopology.RAY_JOB_DRIVER)
-    assert job_driver == {"ray_version": "2.60.0-test", "result_verified": True}
+    assert job_driver == {"ray_version": "2.60.1-test", "result_verified": True}
     assert (
         "init",
         {"address": "auto", "include_dashboard": False, "logging_level": logging.ERROR},
@@ -1072,7 +1072,7 @@ def test_native_probe_helpers_cover_driver_nested_and_teardown_paths(monkeypatch
     # 3. NESTED_RAY_TASK dispatches through _nested_compiler_owner and shuts down.
     events.clear()
     nested = probe._run_native_probe(CompiledGraphTopology.NESTED_RAY_TASK)
-    assert nested == {"ray_version": "2.60.0-test", "result_verified": True}
+    assert nested == {"ray_version": "2.60.1-test", "result_verified": True}
     assert ("nested-remote", {"max_retries": 0}) in events
     assert ("shutdown", None) in events
 

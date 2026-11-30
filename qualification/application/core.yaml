@@ -438,7 +438,7 @@ spec:
           metadata:
             name: ray
           spec:
-            rayVersion: 2.60.0
+            rayVersion: 2.60.1
             enableInTreeAutoscaling: false
             headGroupSpec:
               serviceType: ClusterIP
@@ -466,7 +466,7 @@ spec:
                       type: RuntimeDefault
                   initContainers:
                   - name: ray-tmp
-                    image: rayproject/ray@sha256:911594414a0d7206c56f52dc19406eddfe636b8c38306525290525ae1bd76232
+                    image: rayproject/ray@sha256:8fd17d2d4cd5c157cae3259dc0db7b05d5269cee409d72a527585556b5488808
                     command:
                     - python
                     - -c
@@ -498,7 +498,7 @@ spec:
                       readOnly: false
                   containers:
                   - name: ray-head
-                    image: rayproject/ray@sha256:911594414a0d7206c56f52dc19406eddfe636b8c38306525290525ae1bd76232
+                    image: rayproject/ray@sha256:8fd17d2d4cd5c157cae3259dc0db7b05d5269cee409d72a527585556b5488808
                     resources:
                       requests:
                         cpu: ($values.rayHeadCPU)
@@ -593,7 +593,7 @@ spec:
                       type: RuntimeDefault
                   initContainers:
                   - name: ray-tmp
-                    image: rayproject/ray@sha256:911594414a0d7206c56f52dc19406eddfe636b8c38306525290525ae1bd76232
+                    image: rayproject/ray@sha256:8fd17d2d4cd5c157cae3259dc0db7b05d5269cee409d72a527585556b5488808
                     command:
                     - python
                     - -c
@@ -625,7 +625,7 @@ spec:
                       readOnly: false
                   containers:
                   - name: ray-worker
-                    image: rayproject/ray@sha256:911594414a0d7206c56f52dc19406eddfe636b8c38306525290525ae1bd76232
+                    image: rayproject/ray@sha256:8fd17d2d4cd5c157cae3259dc0db7b05d5269cee409d72a527585556b5488808
                     resources:
                       requests:
                         cpu: ($values.rayWorkerCPU)
@@ -976,7 +976,7 @@ spec:
           metadata:
             name: ray
           spec:
-            rayVersion: 2.60.0
+            rayVersion: 2.60.1
             enableInTreeAutoscaling: false
             headGroupSpec:
               serviceType: ClusterIP
@@ -1004,7 +1004,7 @@ spec:
                       type: RuntimeDefault
                   initContainers:
                   - name: ray-tmp
-                    image: rayproject/ray@sha256:911594414a0d7206c56f52dc19406eddfe636b8c38306525290525ae1bd76232
+                    image: rayproject/ray@sha256:8fd17d2d4cd5c157cae3259dc0db7b05d5269cee409d72a527585556b5488808
                     command:
                     - python
                     - -c
@@ -1036,7 +1036,7 @@ spec:
                       readOnly: false
                   containers:
                   - name: ray-head
-                    image: rayproject/ray@sha256:911594414a0d7206c56f52dc19406eddfe636b8c38306525290525ae1bd76232
+                    image: rayproject/ray@sha256:8fd17d2d4cd5c157cae3259dc0db7b05d5269cee409d72a527585556b5488808
                     resources:
                       requests:
                         cpu: ($values.rayHeadCPU)
@@ -1131,7 +1131,7 @@ spec:
                       type: RuntimeDefault
                   initContainers:
                   - name: ray-tmp
-                    image: rayproject/ray@sha256:911594414a0d7206c56f52dc19406eddfe636b8c38306525290525ae1bd76232
+                    image: rayproject/ray@sha256:8fd17d2d4cd5c157cae3259dc0db7b05d5269cee409d72a527585556b5488808
                     command:
                     - python
                     - -c
@@ -1163,7 +1163,7 @@ spec:
                       readOnly: false
                   containers:
                   - name: ray-worker
-                    image: rayproject/ray@sha256:911594414a0d7206c56f52dc19406eddfe636b8c38306525290525ae1bd76232
+                    image: rayproject/ray@sha256:8fd17d2d4cd5c157cae3259dc0db7b05d5269cee409d72a527585556b5488808
                     resources:
                       requests:
                         cpu: ($values.rayWorkerCPU)

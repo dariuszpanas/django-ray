@@ -210,6 +210,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Raise the 0.8.0 Ray minimum and contributor lock to `2.60.1` (and update
+  locked `brotli` to `1.2.1` for CVE-2026-111497 and `werkzeug` to `3.1.9` for
+  PYSEC-2026-4312), aligning `Dockerfile.ray`, Kubernetes manifests,
+  qualification images/probes, CI minimum/Data pins, and the dormant
+  exact-version target probe. Ray `2.60.1` tightens `~/.ray` (`0700`) and
+  `~/.ray/auth_token` (`0600`) permissions, fixes Python 3.14 async actor
+  recursion errors, and updates Ray Data fixes. See the
+  [Ray 2.60.1 review](compatibility.md#ray-2601-baseline-for-080).
 - Raise the 0.8.0 Ray minimum and contributor lock to 2.60.0, align
   current deployment images, CI minimums, and the application-owned Data recipe,
   and update the dormant exact-version target probe without activating target
@@ -219,7 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   native upgrade scenarios, retaining older baseline and receipt history.
   Python 3.15 remains preparation-only; the Ray Client startup limitation and
   empty native Compiled Graph capability set remain in force. See the
-  [Ray 2.60 review](compatibility.md#ray-2600-baseline-for-080) for authentication,
+  [Ray 2.60 review](compatibility.md#ray-2601-baseline-for-080) for authentication,
   RuntimeEnv, Data, and security changes. Release acceptance requires the final
   candidate's applicable qualification evidence.
 - Upgrade repository YAGA tooling and GitHub Actions integration to released YAGA

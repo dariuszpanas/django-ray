@@ -703,6 +703,7 @@ def test_protocol_v2_private_target_probe_proves_exact_and_mismatch_paths(
     assert "runner._poll_target_execution_results(" in observed["script"]
     assert "probe_ray_target(" in observed["script"]
     assert "ray_minor=60," in observed["script"]
+    assert "ray_patch=1," in observed["script"]
     assert "build_ray_cluster_attestation(" in observed["script"]
     assert "RayTaskTargetExecutionEvidenceClaim(" in observed["script"]
     assert "ray_task_target_execution_evidence_digest(" in observed["script"]
