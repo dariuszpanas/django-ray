@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -14,6 +15,16 @@ DASHBOARD_BASE = DASHBOARD_ORIGIN + "/ray"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_CONCURRENT_REQUESTS = 4
 LISTEN_PORT = 8765
+
+
+def _ray_auth_headers() -> dict[str, str]:
+    """Attach the pod-owned Ray bearer token only on upstream token-auth requests."""
+    if os.environ.get("RAY_AUTH_MODE", "").strip().lower() != "token":
+        return {}
+    token = os.environ.get("RAY_AUTH_TOKEN", "").strip()
+    if not token or not token.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in token):
+        return {}
+    return {"Authorization": f"Bearer {token}"}
 
 
 def upstream_path(target: str) -> str:
@@ -37,10 +48,14 @@ def upstream_path(target: str) -> str:
 
 @contextmanager
 def dashboard_proxy():
-    """Bind only loopback and proxy one fixed Ray head; forward no credentials.
+    """Bind only loopback and proxy one fixed Ray head; drop client credentials.
 
     The enclosing assertion Job owns the resource ceiling and hard deadline.
     Individual requests have byte/time bounds and a four-request concurrency cap.
+    When ``RAY_AUTH_MODE=token`` is active in the pod environment, only the
+    pod-owned ``RAY_AUTH_TOKEN`` is attached to upstream ``ray-head:8265``
+    requests; incoming browser credentials are never forwarded and upstream
+    credentials are never returned to the browser.
     """
     slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
     active = set()
@@ -80,7 +95,8 @@ def dashboard_proxy():
                 except ValueError:
                     self.send_error(400)
                     return
-                connection.request("GET", path, headers={"Accept-Encoding": "identity"})
+                upstream_headers = {"Accept-Encoding": "identity", **_ray_auth_headers()}
+                connection.request("GET", path, headers=upstream_headers)
                 response = connection.getresponse()
                 chunks = []
                 size = 0

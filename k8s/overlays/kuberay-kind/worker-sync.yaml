@@ -130,13 +130,6 @@ spec:
                 secretKeyRef:
                   name: django-ray-runtime
                   key: DATABASE_PASSWORD
-            - name: RAY_AUTH_MODE
-              value: token
-            - name: RAY_AUTH_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: django-ray-auth
-                  key: RAY_AUTH_TOKEN
             - name: DJANGO_API_ENABLED
               value: 'false'
       volumes:

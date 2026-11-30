@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Remove unnecessary `RAY_AUTH_MODE` and `RAY_AUTH_TOKEN` environment entries
+  from the `--sync` worker Deployment in `k8s/overlays/kuberay-kind/worker-sync.yaml`
+  (enforced across all Kustomize overlays) and enable `RAY_AUTH_MODE=token` with
+  per-run `RAY_AUTH_TOKEN` across hosted `Application Core` KubeRay qualification
+  generations, including authenticated loopback dashboard-proxy and head-side
+  actor-diagnostics reads.
+
 - Harden task execution under `RAY_AUTH_MODE=token`: evict pooled
   `JobSubmissionClient` instances on HTTP `401`/`403` `AuthenticationError`,
   preserve pre-schedule rejection semantics instead of wrapping `submit_job()`

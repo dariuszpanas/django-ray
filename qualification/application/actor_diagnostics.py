@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 RECORD_LIMIT = 32
 RESPONSE_MAX_BYTES = 128 * 1024
@@ -60,9 +61,20 @@ def encode(receipt: dict) -> bytes:
     return (json.dumps(receipt, separators=(",", ":"), allow_nan=False) + "\n").encode()
 
 
+def _ray_auth_headers() -> dict[str, str]:
+    """Attach the local head's bearer token when Ray token auth is enabled."""
+    if os.environ.get("RAY_AUTH_MODE", "").strip().lower() != "token":
+        return {}
+    token = os.environ.get("RAY_AUTH_TOKEN", "").strip()
+    if not token or not token.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in token):
+        return {}
+    return {"Authorization": f"Bearer {token}"}
+
+
 def collect(opener=None) -> dict:
     """Make exactly three bounded GET attempts; failures never become gate proof."""
     opener = opener or build_opener(ProxyHandler({}), NoRedirect())
+    auth_headers = _ray_auth_headers()
     receipt = {"schema_version": 1, "diagnostic_only": True, "resources": {}}
     resources = receipt["resources"]
     for kind, key, value in QUERIES:
@@ -71,9 +83,11 @@ def collect(opener=None) -> dict:
         params = {"limit": RECORD_LIMIT, "timeout": 2, "detail": "true"}
         if key:
             params.update(filter_keys=key, filter_predicates="=", filter_values=value)
+        url = "http://127.0.0.1:8265/api/v0/" + kind + "?" + urlencode(params)
+        target: str | Request = Request(url, headers=auth_headers) if auth_headers else url
         try:
             with opener.open(
-                "http://127.0.0.1:8265/api/v0/" + kind + "?" + urlencode(params),
+                target,
                 timeout=HTTP_TIMEOUT_SECONDS,
             ) as response:
                 raw = response.read(RESPONSE_MAX_BYTES + 1)

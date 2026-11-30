@@ -160,12 +160,15 @@ Its existence or resource-free unit tests do not establish a passing live generi
 
 `core.yaml` is a native public Chainsaw Test. Its ordered steps start disposable PostgreSQL 17,
 prepare the sample web application and locked recovery archives, and start one current core task
-manager with stock Ray 2.60.1 head/worker nodes. Two serial Jobs require authenticated API execution,
+manager with stock Ray 2.60.1 head/worker nodes running under `RAY_AUTH_MODE=token` with a fresh
+per-run `RAY_AUTH_TOKEN` supplied via `application-credentials`. Two serial Jobs require authenticated API execution,
 exact durable task/attempt/current-manager ownership, authenticated encrypted RuntimeEnv snapshots
 and the remote decrypted canary. Between them Chainsaw foreground-deletes and recreates RayCluster.
 Both generic-node receipts require identical archives/runtime and disjoint node identities.
 The web and Core manager Deployments remain. The separate rq2 layer below replaces its own
-Jobs-only manager while requiring the same running Job to survive.
+Jobs-only manager while requiring the same running Job to survive. The loopback dashboard proxy
+and head-side actor diagnostics helper attach only the pod-owned `RAY_AUTH_TOKEN` on upstream Ray
+State/Dashboard reads while continuing to drop client credentials and omit tokens from receipts.
 
 `settings_qualification` retains production validation and replaces the project RuntimeEnv with the
 locked recovery ZIP; `thin` and `recovery-showcase` inherit it and retain their own profile labels.
