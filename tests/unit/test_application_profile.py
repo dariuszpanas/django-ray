@@ -436,3 +436,17 @@ def test_profile_enables_ray_token_auth_across_both_generations():
                 else:
                     assert {"configMapRef": {"name": "application-config"}} in env_from
                     assert {"secretRef": {"name": "application-credentials"}} in env_from
+                if container["name"] in {"ray-head", "ray-worker"}:
+                    # KubeRay clones explicit container.env (not envFrom) into the
+                    # injected wait-gcs-ready worker init container.
+                    env = {item["name"]: item for item in container.get("env", [])}
+                    assert env["RAY_AUTH_MODE"] == {"name": "RAY_AUTH_MODE", "value": "token"}
+                    assert env["RAY_AUTH_TOKEN"] == {
+                        "name": "RAY_AUTH_TOKEN",
+                        "valueFrom": {
+                            "secretKeyRef": {
+                                "name": "application-credentials",
+                                "key": "RAY_AUTH_TOKEN",
+                            }
+                        },
+                    }
