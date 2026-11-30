@@ -208,6 +208,28 @@ class TestPreSubmitErrorClassifier:
     ) -> None:
         assert is_failover_eligible_pre_submit_error(exc) is False
 
+    def test_ray_version_check_wrapped_ssl_error_is_rejected_not_failed_over(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Real Ray SubmissionClient wraps requests.SSLError in ConnectionError(__context__)."""
+        from ray.dashboard.modules.dashboard_sdk import SubmissionClient
+
+        client = SubmissionClient.__new__(SubmissionClient)
+        client._address = "https://ray-gpu-a.internal:8265"
+        monkeypatch.setattr(
+            client,
+            "_do_request",
+            lambda *_a, **_kw: (_ for _ in ()).throw(
+                requests.exceptions.SSLError("CERTIFICATE_VERIFY_FAILED")
+            ),
+        )
+        with pytest.raises(ConnectionError) as exc_info:
+            client._check_connection_and_version(min_version="2.0")
+
+        assert isinstance(exc_info.value.__context__, requests.exceptions.SSLError)
+        assert is_failover_eligible_pre_submit_error(exc_info.value) is False
+
 
 class TestTargetPoolSelector:
     """Verify priority tiers, SWRR weights, draining exclusion, and circuit-breaker probing."""
@@ -559,6 +581,48 @@ class TestPublicRayJobRunnerPreSubmitFailover:
             runner.submit(execution, "testproject.tasks.add_numbers", (1, 2), {})
 
         assert client_calls == ["gpu-a"]
+        execution.refresh_from_db()
+        assert execution.ray_target_key is None
+        assert execution.ray_job_id is None
+        assert execution.ray_address is None
+        assert (
+            get_default_target_pool_selector().is_in_cooldown(
+                "gpu-a", "https://ray-gpu-a.internal:8265"
+            )
+            is False
+        )
+
+    def test_public_submit_does_not_fail_over_when_real_ray_client_wraps_ssl_error(
+        self,
+        settings: Any,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from ray.dashboard.modules.dashboard_sdk import SubmissionClient
+
+        settings.DJANGO_RAY = {
+            "RUNNER": "ray_job",
+            "RAY_ADDRESS": "http://legacy-default:8265",
+            "INPUT_STORAGE_BACKEND": "filesystem",
+            "INPUT_STORAGE_FILESYSTEM_PATH": str(tmp_path / "inputs"),
+            "TARGETS": _pool_targets(),
+        }
+        seen_addresses: list[str] = []
+
+        def fake_do_request(self: Any, *_args: Any, **_kwargs: Any) -> Any:
+            seen_addresses.append(str(getattr(self, "_address", "")))
+            raise requests.exceptions.SSLError("CERTIFICATE_VERIFY_FAILED")
+
+        monkeypatch.setattr(SubmissionClient, "_do_request", fake_do_request)
+
+        runner = RayJobRunner(cluster_address="http://legacy-default:8265")
+        execution = _create_claimed_pooled_execution(task_id="pub-wrapped-ssl-no-failover")
+
+        with pytest.raises(ConnectionError) as exc_info:
+            runner.submit(execution, "testproject.tasks.add_numbers", (1, 2), {})
+
+        assert isinstance(exc_info.value.__context__, requests.exceptions.SSLError)
+        assert seen_addresses == ["https://ray-gpu-a.internal:8265"]
         execution.refresh_from_db()
         assert execution.ray_target_key is None
         assert execution.ray_job_id is None

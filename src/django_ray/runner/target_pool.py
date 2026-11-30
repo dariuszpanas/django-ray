@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 import socket
+import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -71,22 +72,57 @@ def target_failover_settings(config: Mapping[str, Any]) -> tuple[float, int, flo
     return max(0.0, cooldown), max(1, max_candidates), max(0.0, budget)
 
 
+def _has_tls_error_in_chain(exc: BaseException, *, requests_mod: Any) -> bool:
+    """Return True if ``exc`` or any linked cause, context, or wrapped arg is a TLS error."""
+    ssl_types: list[type[BaseException]] = [ssl.SSLError]
+    if requests_mod is not None:
+        ssl_types.append(requests_mod.exceptions.SSLError)
+    try:
+        from urllib3.exceptions import SSLError as Urllib3SSLError
+    except ImportError:
+        pass
+    else:
+        ssl_types.append(Urllib3SSLError)
+    tls_tuple = tuple(ssl_types)
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, tls_tuple):
+            return True
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+        for arg in current.args:
+            if isinstance(arg, BaseException):
+                stack.append(arg)
+    return False
+
+
 def is_failover_eligible_pre_submit_error(exc: BaseException) -> bool:
     """Return True iff ``exc`` is a pre-submit target transport/gateway failure.
 
     Only call this for exceptions raised during remote client initialization/ping
     or RuntimeEnv upload strictly before ``request_started = True``. Local
-    configuration, TLS certificate/CA errors, storage/binding/integrity errors,
-    auth rejections (401/403), and client errors (4xx) never qualify.
+    configuration, TLS certificate/CA errors (including Ray version-check
+    ``ConnectionError`` wrappers carrying an ``SSLError`` in ``__context__``),
+    storage/binding/integrity errors, auth rejections (401/403), and client
+    errors (4xx) never qualify.
     """
     try:
         import requests
     except ImportError:
         requests = None  # type: ignore[assignment]
 
+    if _has_tls_error_in_chain(exc, requests_mod=requests):
+        return False
+
     if requests is not None:
-        if isinstance(exc, requests.exceptions.SSLError):
-            return False
         if isinstance(exc, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
             return True
         if isinstance(exc, requests.exceptions.HTTPError):
