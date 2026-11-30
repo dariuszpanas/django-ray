@@ -2226,6 +2226,7 @@ def _submit_pooled_task_to_ray(
         RayJobRequestPreparationError,
         RayJobRequestPreparationRejection,
         RayJobSubmissionUncertainError,
+        TargetPoolUnavailableError,
     )
     from django_ray.runner.target_pool import (
         get_default_target_pool_selector,
@@ -2241,6 +2242,18 @@ def _submit_pooled_task_to_ray(
         config = get_settings_fn()
         cooldown_seconds, _max_candidates, budget_seconds = target_failover_settings(config)
         candidates = runner.candidate_submission_handles(task, claim_probe=True)
+    except TargetPoolUnavailableError as exc:
+        command._fenced_handle_task_failure(
+            task,
+            error_message=str(exc),
+            error_traceback=None,
+            exception_type=safe_exception_type_name(exc),
+            retryable=None,
+            expected_claimed_by_worker=expected_worker_id,
+            expected_attempt_number=expected_attempt_number,
+            expected_execution_generation=expected_execution_generation,
+        )
+        return
     except RayJobRequestPreparationError as exc:
         command._fenced_handle_task_failure(
             task,

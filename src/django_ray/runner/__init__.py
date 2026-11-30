@@ -10,6 +10,7 @@ from django_ray.runner.errors import (
     RayJobRequestPreparationError,
     RayJobRequestPreparationRejection,
     RayJobSubmissionUncertainError,
+    TargetPoolUnavailableError,
 )
 
 __all__ = [
@@ -21,4 +22,5 @@ __all__ = [
     "RayJobRequestPreparationRejection",
     "RayJobSubmissionUncertainError",
     "SubmissionHandle",
+    "TargetPoolUnavailableError",
 ]

@@ -30,6 +30,7 @@ from typing import Any
 
 from django_ray.conf.defaults import DEFAULTS
 from django_ray.conf.targets import RayTargetConfig
+from django_ray.runner.errors import TargetPoolUnavailableError
 
 _TRANSIENT_GATEWAY_STATUS_CODES = frozenset({502, 503, 504})
 _TRANSIENT_RAY_HTTP_STATUS_RE = re.compile(
@@ -196,6 +197,7 @@ class TargetPoolSelector:
             eligible: list[RayTargetConfig] = []
             probe_ready_keys: set[tuple[str, str]] = set()
             cooled_down: list[tuple[float, RayTargetConfig]] = []
+            occupied_probes = 0
 
             for target in active:
                 ckey = (target.key, target.canonical_ray_address)
@@ -205,12 +207,19 @@ class TargetPoolSelector:
                 elif ts < entry.open_until:
                     cooled_down.append((entry.open_until, target))
                 elif entry.probe_in_flight and ts < entry.probe_deadline:
-                    cooled_down.append((entry.probe_deadline, target))
+                    occupied_probes += 1
                 else:
                     eligible.append(target)
                     probe_ready_keys.add(ckey)
 
             if not eligible:
+                if not cooled_down:
+                    if occupied_probes > 0:
+                        raise TargetPoolUnavailableError(
+                            "All active Ray targets in pool currently have half-open probes "
+                            "in flight"
+                        )
+                    return []
                 cooled_down.sort(
                     key=lambda item: (item[0], item[1].priority, -item[1].weight),
                 )
@@ -321,6 +330,7 @@ def clear_target_pool_state() -> None:
 __all__ = [
     "TargetCandidate",
     "TargetPoolSelector",
+    "TargetPoolUnavailableError",
     "clear_target_pool_state",
     "get_default_target_pool_selector",
     "is_failover_eligible_pre_submit_error",

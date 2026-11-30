@@ -20,6 +20,7 @@ from django_ray.runner.errors import (
     RayJobRequestPreparationError,
     RayJobRequestPreparationRejection,
     RayJobSubmissionUncertainError,
+    TargetPoolUnavailableError,
 )
 from django_ray.runner.ray_job import RayJobRunner, clear_job_client_cache
 from django_ray.runner.target_pool import (
@@ -344,6 +345,50 @@ class TestTargetPoolSelector:
         selector.select_candidates(("gpu-a", "gpu-b"), configured)
         selector.select_candidates(("gpu-b", "gpu-a"), configured)
         assert len(selector._tier_weights) == 1
+
+    def test_single_flight_probe_excludes_occupied_slots_from_fallback(self) -> None:
+        clock_value = [100.0]
+        selector = TargetPoolSelector(clock=lambda: clock_value[0])
+        configured = parse_targets_config({"TARGETS": _pool_targets()})
+
+        # One-target pool: trip gpu-a, expire cooldown, first caller claims probe slot.
+        selector.record_failure(
+            "gpu-a", configured["gpu-a"].canonical_ray_address, cooldown_seconds=30.0
+        )
+        clock_value[0] = 130.0
+        first = selector.select_candidates(("gpu-a",), configured, max_candidates=2)
+        assert len(first) == 1
+        assert first[0].target.key == "gpu-a"
+        assert first[0].is_probe is True
+
+        # Concurrent caller on the same one-target pool must NOT stampede gpu-a;
+        # it receives retryable TargetPoolUnavailableError instead of fallback selection.
+        with pytest.raises(TargetPoolUnavailableError, match="half-open probes"):
+            selector.select_candidates(("gpu-a",), configured, max_candidates=2)
+
+        # Two-target pool: gpu-a probe is occupied while gpu-b is still cooling down ->
+        # fallback excludes occupied gpu-a and selects only cooling-down gpu-b.
+        clock_value[0] = 135.0
+        selector.record_failure(
+            "gpu-b", configured["gpu-b"].canonical_ray_address, cooldown_seconds=30.0
+        )
+        fallback = selector.select_candidates(("gpu-a", "gpu-b"), configured, max_candidates=2)
+        assert [c.target.key for c in fallback] == ["gpu-b"]
+        assert fallback[0].is_probe is False
+
+        # Once gpu-b's cooldown also expires and its probe slot is claimed, a third caller
+        # sees both active targets probing and raises TargetPoolUnavailableError.
+        clock_value[0] = 165.0
+        # Keep gpu-a probe occupied by renewing it first.
+        selector.record_failure(
+            "gpu-a", configured["gpu-a"].canonical_ray_address, cooldown_seconds=1.0
+        )
+        clock_value[0] = 167.0
+        claimed = selector.select_candidates(("gpu-a", "gpu-b"), configured, max_candidates=2)
+        assert {c.target.key for c in claimed} == {"gpu-a", "gpu-b"}
+        assert all(c.is_probe for c in claimed)
+        with pytest.raises(TargetPoolUnavailableError):
+            selector.select_candidates(("gpu-a", "gpu-b"), configured, max_candidates=2)
 
 
 @pytest.mark.django_db
@@ -1073,3 +1118,63 @@ class TestWorkerSubmitTaskToRayFailover:
         assert len(cmd2.failures) == 1
         assert cmd2.failures[0]["retryable"] is False
         assert "configuration" in cmd2.failures[0]["error_message"]
+
+    def test_worker_and_public_report_retryable_unavailability_when_probe_occupied(
+        self,
+        settings: Any,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        settings.DJANGO_RAY = {
+            "RUNNER": "ray_job",
+            "RAY_ADDRESS": "http://legacy-default:8265",
+            "INPUT_STORAGE_BACKEND": "filesystem",
+            "INPUT_STORAGE_FILESYSTEM_PATH": str(tmp_path / "inputs"),
+            "TARGETS": _pool_targets(),
+        }
+        selector = get_default_target_pool_selector()
+        configured = parse_targets_config(settings.DJANGO_RAY)
+        # Put gpu-a into an already-expired cooldown and claim its single-flight probe slot.
+        import time as _t
+
+        selector.record_failure(
+            "gpu-a",
+            configured["gpu-a"].canonical_ray_address,
+            cooldown_seconds=1.0,
+            now=_t.monotonic() - 10.0,
+        )
+        claimed = selector.select_candidates(("gpu-a",), configured, claim_probe=True)
+        assert claimed[0].is_probe is True
+
+        # Ensure RayJobRunner never contacts gpu-a while the probe is occupied.
+        monkeypatch.setattr(
+            RayJobRunner,
+            "_get_client",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not stampede")),
+        )
+
+        # Public submit raises retryable TargetPoolUnavailableError without reserving row.
+        runner = RayJobRunner(cluster_address="http://legacy-default:8265")
+        pub_task = _create_claimed_pooled_execution(
+            task_id="pub-probe-occupied",
+            pool_json='["gpu-a"]',
+        )
+        with pytest.raises(TargetPoolUnavailableError):
+            runner.submit(pub_task, "testproject.tasks.add_numbers", (1, 2), {})
+        pub_task.refresh_from_db()
+        assert pub_task.ray_job_id is None
+        assert pub_task.ray_target_key is None
+
+        # Worker submit records a RETRYABLE failure (retryable=None), not CONFIGURATION.
+        cmd = _FakeWorkerCommand()
+        worker_task = _create_claimed_pooled_execution(
+            task_id="worker-probe-occupied",
+            pool_json='["gpu-a"]',
+        )
+        submit_task_to_ray(cmd, worker_task)
+        assert len(cmd.failures) == 1
+        assert cmd.failures[0]["retryable"] is None
+        assert cmd.failures[0]["exception_type"] == "TargetPoolUnavailableError"
+        worker_task.refresh_from_db()
+        assert worker_task.ray_job_id is None
+        assert worker_task.ray_target_key is None
