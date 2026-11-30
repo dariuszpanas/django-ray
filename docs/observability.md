@@ -607,7 +607,7 @@ alongside lower-level coordination primitives (`TaskTracingCoordinator`,
 `TraceContextEnvelope`, `AttemptAuthorityToken`, and `OpenTelemetryTracer`).
 
 Core `django-ray` pins `opentelemetry-api>=1.45.1` solely as a transitive dependency
-security floor for `ray[default]>=2.60.0` (which bundles OpenTelemetry instrumentation).
+security floor for `ray[default]>=2.60.1` (which bundles OpenTelemetry instrumentation).
 Install the optional `django-ray[otel]` extra (`opentelemetry-sdk>=1.45.1`) to export
 spans with your application's configured OpenTelemetry `TracerProvider`:
 

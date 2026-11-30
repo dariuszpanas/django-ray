@@ -189,7 +189,7 @@ def _owned_volumes(pod: dict) -> None:
 
 
 def _ray(spec: dict, images: dict[str, str]) -> None:
-    if spec["rayVersion"] != "2.60.0" or len(spec["workerGroupSpecs"]) != 1:
+    if spec["rayVersion"] != "2.60.1" or len(spec["workerGroupSpecs"]) != 1:
         raise ValueError("Review the standard Ray profile before qualification")
     groups = [spec["headGroupSpec"], spec["workerGroupSpecs"][0]]
     groups[1].update(replicas=1, minReplicas=1, maxReplicas=1)

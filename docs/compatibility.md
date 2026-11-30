@@ -27,7 +27,7 @@ not establish that the race is fixed, and an ambiguous task submission must not
 be replayed merely because connection setup failed.
 
 [Upstream PR #65982](https://github.com/ray-project/ray/pull/65982) remained unmerged
-when reviewed on 2026-11-07; its process-spawn change is absent from the Ray 2.60.0
+when reviewed on 2026-11-29; its process-spawn change is absent from the Ray 2.60.1
 tag and has not been adopted or backported here. Further
 investigation and requalification require an available upstream fix; the 0.7.x
 releases do not establish a repair. Verify startup and abrupt-parent-death cleanup before
@@ -36,11 +36,11 @@ not a promise that a particular upstream release will contain the fix. Ray 2.60'
 [completed-chunk replay fix](https://github.com/ray-project/ray/pull/66476) repairs a
 different reconnect path and does not establish a startup repair.
 
-### Ray 2.60.0 baseline for 0.8.0
+### Ray 2.60.1 baseline for 0.8.0
 
-The django-ray 0.8.0 baseline requires Ray 2.60.0 or a newer compatible
+The django-ray 0.8.0 baseline requires Ray 2.60.1 or a newer compatible
 release. The contributor lock, deployment images, Ray Data recipe, and CI minimum
-move together from 2.58.0 to 2.60.0. Released django-ray 0.7.x retains its 2.58.0
+move together to 2.60.1. Released django-ray 0.7.x retains its 2.58.0
 minimum. This source update is not a release or a claim that upgrade qualification
 has passed.
 
@@ -51,15 +51,26 @@ partial hot-path/purge indexes), and rollback decisions. Managers, node images, 
 RuntimeEnv dependencies must move together. Selected Ray 2.60 PR qualification does
 not replace the final versioned candidate's complete applicable release evidence.
 
-The [Ray 2.60.0 release](https://github.com/ray-project/ray/releases/tag/ray-2.60.0)
-was reviewed on November 7, 2026. Changes relevant to django-ray include:
+The [Ray 2.60.1 release](https://github.com/ray-project/ray/releases/tag/ray-2.60.1)
+was reviewed on November 29, 2026 (building on the
+[Ray 2.60.0 release](https://github.com/ray-project/ray/releases/tag/ray-2.60.0)).
+Changes relevant to django-ray include:
 
+- **Security and token-file hardening in 2.60.1**: Ray 2.60.1 updates `brotli`
+  to `>=1.2.1` in its wheels and container images for CVE-2026-111497, and
+  tightens local auth-token file permissions (`#66581`) so `ray.init()` and
+  `ray get-auth-token --generate` create `~/.ray` as `0700` and
+  `~/.ray/auth_token` as `0600`.
+- **Core and Data fixes in 2.60.1**: Ray 2.60.1 resolves a Python 3.14 async
+  actor `RecursionError` (`#67132`) and fixes Ray Data Unity Catalog credential
+  leakage, column-mapped Delta table handling, and null-tensor / nested-null
+  `to_pandas()` failures.
 - Ray 2.59 enabled token authentication for newly started local clusters, and
   2.60 retains that behavior. Isolate token-file state when testing repeated
   `ray.init()` and shutdown. Explicit-address clients and joining workers still
   need `RAY_AUTH_MODE=token` and the cluster's matching token. The bundled
   Kubernetes manifests already distribute both. The tagged
-  [authentication guide](https://github.com/ray-project/ray/blob/ray-2.60.0/doc/source/ray-security/token-auth.md)
+  [authentication guide](https://github.com/ray-project/ray/blob/ray-2.60.1/doc/source/ray-security/token-auth.md)
   schedules the broader default for remote clusters in Ray 2.61.
 - RuntimeEnv adds `local://` URIs, `.tar.xz` archives, and environment-variable
   expansion in uv package inputs. django-ray retains its existing immutable
@@ -78,7 +89,7 @@ was reviewed on November 7, 2026. Changes relevant to django-ray include:
   own stricter dependency floors and audits.
 - Ray's RuntimeEnv agent bundles its own `aiohttp`: 2.60 upgrades that copy
   from 3.14.3 to 3.14.4 in the tagged
-  [wheel build configuration](https://github.com/ray-project/ray/blob/ray-2.60.0/python/setup.py#L39).
+  [wheel build configuration](https://github.com/ray-project/ray/blob/ray-2.60.1/python/setup.py#L39).
   Updating the application's external `aiohttp` lock does not replace this
   vendored copy, so upgrading Ray itself carries a separate security benefit.
 
@@ -147,7 +158,7 @@ Beta users that imported those private modules must move to the canonical packag
 |---|---|
 | Python | 3.12, 3.13, 3.14 |
 | Django | 6.0.8 or newer compatible release |
-| Ray | 2.60.0 or newer compatible release (0.8.0 baseline) |
+| Ray | 2.60.1 or newer compatible release (0.8.0 baseline) |
 | Production operating system | Linux |
 
 Python 3.12 is the floor because Django 6.0 requires Python 3.12+, not because Ray does.
@@ -156,7 +167,7 @@ Current [Ray releases support a wider Python range](https://pypi.org/project/ray
 ### Python 3.15 preparation
 
 [Python 3.15.0 was released on October 9, 2026](https://www.python.org/downloads/release/python-3150/).
-As reviewed on November 7, [Ray 2.60.0's files](https://pypi.org/project/ray/2.60.0/#files)
+As reviewed on November 29, [Ray 2.60.1's files](https://pypi.org/project/ray/2.60.1/#files)
 still include no CPython 3.15 Core wheel.
 Python 3.15 is therefore a compatibility preparation target, not a supported
 django-ray runtime. The ordinary test, dependency, release, and container matrices
@@ -187,7 +198,7 @@ Compiled Graph retains its separate exact-tuple capability policy.
 Django 6.0.8 is the django-ray security floor. Django 6.0.0 through 6.0.7 are not
 supported; newer compatible releases are exercised by the latest-dependency lane.
 
-Ray 2.60.0 is the security and runtime baseline for django-ray 0.8.0.
+Ray 2.60.1 is the security and runtime baseline for django-ray 0.8.0.
 The released 0.7.x baseline was 2.58.0, unchanged from 0.5.0 and 0.6.0. Ray 2.57 added
 [Dashboard log-path validation](https://github.com/ray-project/ray/pull/64701),
 which is absent from 2.56.0 and 2.56.1. Ray 2.58 additionally fixes

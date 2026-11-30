@@ -1,7 +1,7 @@
 # Upgrade from 0.7.1 to 0.8.0
 
 This guide prepares the coordinated **0.7.1 → 0.8.0 Beta** upgrade. The candidate
-raises the Ray minimum from 2.58.0 to 2.60.0 and changes worker, workflow and
+raises the Ray minimum from 2.58.0 to 2.60.1 and changes worker, workflow and
 cleanup behavior. Preparing these instructions does not publish the release or
 accept its final qualification. Keep the frozen source, installed artifacts and
 deployed receipts together under the [release procedure](../contributing.md#releasing).
@@ -16,7 +16,7 @@ Use Linux with Python 3.12, 3.13 or 3.14. Rebuild application images, task-manag
 environments, RuntimeEnv archives and generic Ray node images from one reviewed
 dependency set. Update managers, Ray head and Ray workers together to the matching
 Ray/Python tuple; do not connect a released 2.58 manager to a candidate 2.60 cluster.
-The supported package floor is Ray 2.60.0, while the repository's reproducible
+The supported package floor is Ray 2.60.1, while the repository's reproducible
 qualification and deployment pins select that exact version. A newer resolver
 result needs its own compatibility checks. Python 3.15 remains preparation-only.
 
@@ -24,7 +24,7 @@ Explicit-address clients and joining workers need the cluster's matching token
 and `RAY_AUTH_MODE=token` when using token authentication. The shipped Kubernetes
 profile supplies both. Verify authorized and denied Core/Client/Jobs control
 paths after replacing Ray, and preserve credentials separately from public
-qualification evidence. See the [Ray 2.60 review](../compatibility.md#ray-2600-baseline-for-080).
+qualification evidence. See the [Ray 2.60 review](../compatibility.md#ray-2601-baseline-for-080).
 
 This upgrade includes migration **`0029_lease_engine_and_hot_indexes`** after
 `0028_worker_lease_policy`. Apply it during the stopped-writer window before starting
@@ -143,7 +143,7 @@ These bounded read checks are distinct from restarting old writers.
 Before cutting production traffic over to 0.8.0:
 
 1. **Package and environment alignment**: Verify Python 3.12–3.14, Django 6.0.8+, and
-   Ray 2.60.0+ match across web processes, task managers, Ray head, Ray workers, and
+   Ray 2.60.1+ match across web processes, task managers, Ray head, Ray workers, and
    rebuilt RuntimeEnv archives.
 2. **Migration and rollback rehearsal**: Rehearse `python manage.py migrate django_ray`
    through `0029_lease_engine_and_hot_indexes` (and its reverse to `0028_worker_lease_policy`)

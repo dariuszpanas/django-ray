@@ -17,10 +17,10 @@ Compiled Graph, see the [Ray Ecosystem Support and Install Matrix](ray-ecosystem
 ## Supported Ray Data boundary
 
 Install the Ray Data extra at the exact Ray version used by the cluster. The bundled
-profile and blocking probe pin Ray 2.60.0:
+profile and blocking probe pin Ray 2.60.1:
 
 ```console
-uv add "ray[data]==2.60.0"
+uv add "ray[data]==2.60.1"
 ```
 
 The django-ray 0.8.0 baseline requires Ray 2.60 or newer, and this recipe
@@ -229,11 +229,11 @@ durably resubmits a second, distinct Ray Job, which succeeds:
 ```console
 uv run --isolated --no-project --python 3.12 \
   --with-editable ".[sample]" \
-  --with "ray[data]==2.60.0" \
+  --with "ray[data]==2.60.1" \
   python scripts/ray_data_golden_path_probe.py
 ```
 
-The isolated command supplies `ray[data]==2.60.0` as a prebuilt disposable node
+The isolated command supplies `ray[data]==2.60.1` as a prebuilt disposable node
 environment. The probe records an empty task RuntimeEnv pip overlay instead of asking
 Ray to create a redundant nested virtualenv; this also works with pip-less uv Python
 installations on Windows. Before importing Ray, the probe disables Ray's automatic

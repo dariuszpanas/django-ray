@@ -589,7 +589,7 @@ def test_dependency_security_floor_and_runtime_audit_are_blocking() -> None:
     )
 
     assert '"pyasn1==0.6.5"' in minimum_install["run"]
-    assert '"ray[default]==2.60.0"' in minimum_install["run"]
+    assert '"ray[default]==2.60.1"' in minimum_install["run"]
     assert '"django==6.0.8"' in minimum_install["run"]
     assert '"certifi==2026.10.19"' in minimum_install["run"]
     assert '"multidict==6.9.1"' in minimum_install["run"]
@@ -879,7 +879,7 @@ def test_ray_data_golden_path_runs_real_optional_dependency_endpoints() -> None:
     assert job["runs-on"] == "ubuntu-latest"
     assert job["timeout-minutes"] == "10"
     assert "strategy" not in job
-    assert job["env"]["RAY_DATA_VERSION"] == "2.60.0"
+    assert job["env"]["RAY_DATA_VERSION"] == "2.60.1"
 
     by_name = {
         step["name"]: step

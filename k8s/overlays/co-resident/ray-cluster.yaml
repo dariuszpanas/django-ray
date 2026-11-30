@@ -7,7 +7,7 @@ metadata:
     app: ray
     component: cluster
 spec:
-  rayVersion: "2.60.0"
+  rayVersion: "2.60.1"
   enableInTreeAutoscaling: false
   headGroupSpec:
     serviceType: ClusterIP
@@ -33,7 +33,7 @@ spec:
             type: RuntimeDefault
         containers:
           - name: ray-head
-            image: rayproject/ray:2.60.0-py312
+            image: rayproject/ray:2.60.1-py312
             imagePullPolicy: IfNotPresent
             securityContext:
               allowPrivilegeEscalation: false
@@ -129,7 +129,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: ray-worker
-              image: rayproject/ray:2.60.0-py312
+              image: rayproject/ray:2.60.1-py312
               imagePullPolicy: IfNotPresent
               securityContext:
                 allowPrivilegeEscalation: false

@@ -381,7 +381,7 @@ def test_native_equal_versions_select_phase_owned_environment(
         assert kwargs["environment"]["PYTHONPATH"].split(os.pathsep)[0] == str(target)
         config = json.loads(kwargs["environment"]["DJANGO_RAY_UPGRADE_CONFIG"])
         assert config["expected_ray_version"] == (
-            baseline_ray if phase.startswith("baseline") else "2.60.0"
+            baseline_ray if phase.startswith("baseline") else "2.60.1"
         )
         command[-1].write_text(
             json.dumps({"phase": phase, "module": module, "version": baseline, "observations": {}})
@@ -400,7 +400,7 @@ def test_native_equal_versions_select_phase_owned_environment(
     assert observed["module"] == module and observed["phase"] == phase
 
 
-@pytest.mark.parametrize("expected", [None, "2.59.0", "2.60", True, ["2.60.0"]])
+@pytest.mark.parametrize("expected", [None, "2.59.0", "2.60.0", "2.60", True, ["2.60.1"]])
 def test_native_settings_reject_missing_or_unreviewed_ray_version(tmp_path, monkeypatch, expected):
     config = {
         "database": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"},
@@ -414,7 +414,7 @@ def test_native_settings_reject_missing_or_unreviewed_ray_version(tmp_path, monk
         runpy.run_module("qualification.upgrade.native_settings")
 
 
-@pytest.mark.parametrize("expected", ["2.56.0", "2.58.0", "2.60.0"])
+@pytest.mark.parametrize("expected", ["2.56.0", "2.58.0", "2.60.1"])
 @pytest.mark.parametrize("matches", [True, False])
 def test_native_task_refuses_ray_mismatch_before_effects(
     settings, monkeypatch, tmp_path, expected, matches

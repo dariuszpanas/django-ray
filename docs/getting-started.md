@@ -7,7 +7,7 @@ name used below is either imported in the snippet or defined in the indicated fi
 
 - Python 3.12, 3.13, or 3.14
 - Django 6.0.8+
-- Ray 2.60.0+ for the 0.8.0 baseline (released 0.7.x uses 2.58.0+)
+- Ray 2.60.1+ for the 0.8.0 baseline (released 0.7.x uses 2.58.0+)
 - PostgreSQL for production; SQLite is sufficient for a local walkthrough
 
 Python 3.12 is the minimum because Django 6.0 requires it. See
@@ -29,7 +29,7 @@ The equivalent uv command is `uv add django-ray`. Add optional extras when neede
 `django-ray[postgres]`, `django-ray[s3]`, `django-ray[gcs]`, `django-ray[object-storage]`, or
 `django-ray[otel]` (installs `opentelemetry-sdk>=1.45.1` for exporting traces; core
 `django-ray` pins `opentelemetry-api>=1.45.1` solely as a transitive security floor for
-`ray[default]>=2.60.0` and keeps tracing disabled until `TRACING_ENABLED = True`).
+`ray[default]>=2.60.1` and keeps tracing disabled until `TRACING_ENABLED = True`).
 
 !!! note "Using `uv` with `prerelease = 'disallow'`"
 
