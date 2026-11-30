@@ -31,7 +31,7 @@ observability.
 | **Worker CLI** | `--cluster=ray://ray-head-svc:10001` per KubeRay cluster, or `--cluster=auto` on a standalone headless GPU host | `--ray-job` (with `OPTIONS={"RAY_TARGETS": [...], "RAY_JOB_ONLY": True}`) |
 | **Ray Dashboard HTTP agent (`:8265`)** | **Optional** — `--include-dashboard=false` is supported | **Required internally** — Ray `/api/jobs/` and `/api/v0/` are served by the Dashboard HTTP agent |
 | **Browser Dashboard ingress** | Optional (set global `RAY_DASHBOARD_URL` only if one shared UI exists, or leave unset) | Configured per target via `TARGETS[key]["DASHBOARD_URL"]` (`None` for headless targets) |
-| **Inbound ports into GPU host** | **Zero** — workers make outbound PostgreSQL (and shared object storage) connections only | Managers need reachable private HTTP(S) access to each head's `:8265` Jobs API |
+| **Inbound ports into GPU host** | **Zero for task execution** — workers make outbound PostgreSQL (and shared object storage) connections only (use a local Prometheus agent/remote-write to keep metrics outbound, or expose `--metrics-export-port=8080` privately for direct scraping) | Managers need reachable private HTTP(S) access to each head's `:8265` Jobs API |
 | **Per-attempt failover & draining** | Natural pull failover across healthy islands sharing a queue (disconnected `ray_core` workers stop claiming queued rows); planned maintenance waits for active work to finish before stopping that island's workers (`SIGTERM` cancels still-running Ray Core tasks rather than requeuing them) | Automatic same-attempt pre-submit failover (`request_started == False`), circuit-breaker cooldown, and config-driven `STATE: "draining"` |
 | **Workload lifetime** | Connection-owned (`30s` default `RAY_CLIENT_RECONNECT_GRACE_PERIOD` for `--cluster=ray://...`; local head lifetime for `--cluster=auto`) | Isolated Ray Job driver per task; survives task-manager restarts |
 
@@ -53,7 +53,8 @@ database**:
   an explicit GCS address such as `--cluster=127.0.0.1:6379`):
 
 ```bash
-# On the standalone headless GPU host (zero inbound cluster ports required)
+# On the standalone headless GPU host (zero inbound cluster ports required;
+# add --metrics-export-port=8080 if exposing a fixed Prometheus metrics port)
 ray start --head --include-dashboard=false
 
 python manage.py django_ray_worker \
@@ -388,14 +389,16 @@ invariants:
 
 ### Execution-Aware Live Ray State and Log APIs
 
-`get_workflow_node_snapshot(execution, ...)` (alongside `get_ray_task_state()`
-and `get_ray_task_logs()`) resolves the cluster's `STATE_API_ADDRESS`,
-`HEADERS`, and `TLS_VERIFY` from `execution.ray_target_key` (or falls back to
-`execution.ray_address` for unnamed HTTP targets while preserving global
-`RAY_STATE_API_ADDRESS` when an unnamed target matches global `RAY_ADDRESS`).
-Clients are pinned explicitly so ambient `RAY_ADDRESS` or
-`RAY_API_SERVER_ADDRESS` process environment variables cannot redirect live
-queries to the wrong head.
+`get_workflow_node_snapshot(execution, ...)` automatically resolves the
+cluster's `STATE_API_ADDRESS`, `HEADERS`, and `TLS_VERIFY` from
+`execution.ray_target_key` (or falls back to `execution.ray_address` for unnamed
+HTTP targets while preserving global `RAY_STATE_API_ADDRESS` when an unnamed
+target matches global `RAY_ADDRESS`). The lower-level helpers
+`get_ray_task_state(..., target_key=...)` and
+`get_ray_task_logs(..., target_key=...)` accept an explicit `target_key` (or
+`address`) to apply the same per-target policy. Clients are pinned explicitly so
+ambient `RAY_ADDRESS` or `RAY_API_SERVER_ADDRESS` process environment variables
+cannot redirect live queries to the wrong head.
 
 ### Prometheus and Grafana Per-Cluster Labeling
 
@@ -409,17 +412,26 @@ Multi-cluster monitoring separates two metric ownership layers:
    emit dynamic Ray cluster addresses or target keys as Prometheus labels. Use
    Django Admin or targeted SQL on `ray_target_key` for per-target execution
    counts.
-2. **Ray native head and worker metrics (port `8080`)**: Each Ray cluster
-   exposes its own Prometheus metrics on port `8080` (both heads and workers).
+2. **Ray native head and worker metrics (`--metrics-export-port`)**: Ray
+   defaults `metrics_export_port` to `0` (binding an ephemeral port) unless you
+   configure an explicit fixed port. Before prescribing static port `8080`
+   scrape targets, pass `--metrics-export-port=8080` on every standalone head
+   and worker (for example,
+   `ray start --head --include-dashboard=false --metrics-export-port=8080` for
+   Pattern A headless hosts, or `ray start --head --metrics-export-port=8080`
+   for Pattern B `ray_job` heads) and set `metrics-export-port: "8080"` in each
+   KubeRay `RayCluster` `rayStartParams` (matching `k8s/base/ray-cluster.yaml`).
    The sample single-cluster manifest in `k8s/base/monitoring.yaml` scrapes one
    `ray-head` and one namespace of `ray-workers` without a cluster label, so its
    Grafana queries (`sum(ray_resources{...})`, `sum(ray_tasks{...})`) sum every
    scraped Ray node together.
 
 When scraping multiple Ray clusters into one Prometheus/Grafana stack (via
-direct scrape configs, Kubernetes service discovery per cluster, Prometheus
-federation, or remote write), attach a distinct `ray_cluster` label matching
-your `DJANGO_RAY["TARGETS"]` key on every Ray scrape job:
+direct scrape configs once `--metrics-export-port=8080` is enabled on each
+head/worker, Kubernetes service discovery per cluster, Prometheus federation, or
+remote write from a local agent on zero-inbound-port GPU hosts), attach a
+distinct `ray_cluster` label matching your `DJANGO_RAY["TARGETS"]` key on every
+Ray scrape job:
 
 ```yaml
 # Example multi-cluster Prometheus scrape_configs (adapt auth/TLS per environment)
