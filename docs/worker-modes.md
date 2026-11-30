@@ -249,3 +249,6 @@ default.
 - [Runtime Environments](runtime-environments.md) for environment startup cost
 - [Kubernetes Deployment](deployment/kubernetes.md) for local evaluation and the production
   architecture checklist
+- [Multi-Cluster and Headless GPU Deployments](deployment/multi-cluster.md) for pull-based
+  per-island `ray_core` workers (including `--include-dashboard=false` GPU hosts) versus
+  centralized `ray_job` target pools (`RAY_TARGETS`)

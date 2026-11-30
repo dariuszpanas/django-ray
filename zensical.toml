@@ -46,6 +46,7 @@ nav = [
   { "Deployment" = [
     { "Docker" = "deployment/docker.md" },
     { "Kubernetes" = "deployment/kubernetes.md" },
+    { "Multi-Cluster & Headless GPU" = "deployment/multi-cluster.md" },
     { "TLS" = "deployment/tls.md" },
     { "Local Credentials" = "deployment/local-credentials.md" },
   ] },

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import textwrap
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -612,3 +613,76 @@ def test_celery_ray_portfolio_recipe_is_parseable_and_complete() -> None:
 
     assert "task_backends[receipt.backend_alias]" in expressions
     assert "backend.get_result(receipt.task_id)" in expressions
+
+
+def test_multi_cluster_guide_is_parseable_linked_and_bounded() -> None:
+    guide_path = DOCS / "deployment" / "multi-cluster.md"
+    guide = guide_path.read_text(encoding="utf-8")
+    normalized = " ".join(guide.split())
+
+    python_blocks = re.findall(
+        r"^[ \t]*```python\r?\n(.*?)\r?\n[ \t]*```",
+        guide,
+        re.DOTALL | re.MULTILINE,
+    )
+    assert len(python_blocks) >= 2
+    for source in python_blocks:
+        ast.parse(textwrap.dedent(source))
+
+    for required_topic in (
+        "--include-dashboard=false",
+        '"DASHBOARD_URL": None',
+        '"RAY_TARGETS"',
+        '"STATE": "active"',
+        '["STATE"] = "draining"',
+        "request_started == False",
+        "RayJobSubmissionUncertainError",
+        "TargetPoolUnavailableError",
+        "0030_ray_target_pool_and_attempt_provenance",
+        "django_ray.W004",
+        "ray_cluster",
+        "not a zero-latency or exactly-once guarantee",
+    ):
+        assert required_topic in normalized, f"Missing multi-cluster topic: {required_topic!r}"
+
+    _assert_local_markdown_link(DOCS / "configuration.md", "deployment/multi-cluster.md")
+    _assert_local_markdown_link(
+        DOCS / "reference" / "settings.md", "../deployment/multi-cluster.md"
+    )
+    _assert_local_markdown_link(
+        DOCS / "reference" / "settings.md",
+        "../deployment/multi-cluster.md#multi-cluster-observability",
+    )
+    _assert_local_markdown_link(DOCS / "worker-modes.md", "deployment/multi-cluster.md")
+    _assert_local_markdown_link(
+        DOCS / "observability.md",
+        "deployment/multi-cluster.md#multi-cluster-observability",
+    )
+    _assert_local_markdown_link(
+        DOCS / "observability.md",
+        "deployment/multi-cluster.md#prometheus-and-grafana-per-cluster-labeling",
+    )
+    _assert_local_markdown_link(
+        DOCS / "runbook.md",
+        "deployment/multi-cluster.md#live-cluster-draining-and-maintenance",
+    )
+    _assert_local_markdown_link(DOCS / "deployment" / "kubernetes.md", "multi-cluster.md")
+    _assert_local_markdown_link(
+        DOCS / "deployment" / "kubernetes.md",
+        "multi-cluster.md#prometheus-and-grafana-per-cluster-labeling",
+    )
+    for destination in (
+        "../configuration.md",
+        "../reference/settings.md#targets",
+        "../worker-modes.md",
+        "../observability.md",
+        "../runbook.md",
+        "kubernetes.md",
+        "tls.md",
+        "../retry.md#make-side-effects-idempotent",
+        "../stability.md#coordinated-beta-upgrades",
+        "../runbook.md#9-execution-retention-and-coordinated-drain",
+        "../reference/input-storage.md",
+        "../reference/result-storage.md",
+    ):
+        _assert_local_markdown_link(guide_path, destination)

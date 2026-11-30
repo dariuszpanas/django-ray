@@ -67,6 +67,7 @@ its HTTP API are examples and are not installed as public django-ray APIs.
 - [Handle compatibility](https://django-ray.readthedocs.io/en/latest/reference/handle-compatibility/)
 - [API and UI integration](https://django-ray.readthedocs.io/en/latest/reference/api/)
 - [Kubernetes](https://django-ray.readthedocs.io/en/latest/deployment/kubernetes/)
+- [Multi-cluster and headless GPU](https://django-ray.readthedocs.io/en/latest/deployment/multi-cluster/)
 - [Upgrade from 0.6 to 0.7](https://django-ray.readthedocs.io/en/latest/deployment/upgrading-from-0.6/)
 - [Upgrade from 0.7.1 to 0.8.0](https://django-ray.readthedocs.io/en/latest/deployment/upgrading-from-0.7/)
 - [Operator runbook](https://django-ray.readthedocs.io/en/latest/runbook/)
@@ -88,10 +89,11 @@ its HTTP API are examples and are not installed as public django-ray APIs.
   - Fail-loud result retrieval: `RayTaskBackend.get_result()` returns a `RayTaskResult` whose `.return_value` raises `ResultUnavailableError` for digest-only `oversize://` stubs or unreadable external payloads (never silent `None`), and `.args`/`.kwargs` raise `InputPayloadUnavailableError` on failed input loads.
   - Read-only diagnostics & retention: `django_ray_doctor` exits `0` when all 7 required checks pass (`deferred_sections` lists out-of-scope remote probes), `django_ray_replay <task_id>` replays persisted tasks locally (`--dry-run` / `--pdb`) without mutating DB rows, and `django_ray_purge_executions` purges aged terminal executions, attempts, inactive leases, and unshared external result blobs.
   - Opt-in tracing & cached metrics: core `django-ray` pins `opentelemetry-api>=1.45.1` only as a transitive security floor for `ray[default]>=2.60.0`; install `django-ray[otel]` for `opentelemetry-sdk` and set `DJANGO_RAY["TRACING_ENABLED"] = True` (plus `TRACING_SAMPLE_RATE`, `TRACING_MAX_WORKFLOW_NODE_SPANS`) to emit redacted, W3C-correlated lifecycle spans via `emit_task_lifecycle_span`. `METRICS_CACHE_TTL_SECONDS` (default `5.0`) caches Prometheus snapshots.
-- **KubeRay (fixed and autoscaled)**:
+- **KubeRay (fixed and autoscaled) and multi-cluster**:
   - Bake heavy dependencies into the Ray image and deliver code via pre-built immutable `working_dir` archives (HTTPS, S3, GCS, or a shared read-only volume) in `RUNTIME_ENV_PROFILES` rather than live per-task `pip` installs to avoid cold-start penalties on autoscaled Ray nodes.
   - Use S3 or GCS external storage with disjoint `inputs` (read-only on Ray pods) and `results` (read-write on Ray pods) prefixes rather than RWX PVCs on cloud clusters.
-  - Keep `WORKER_LEASE_SECONDS` aligned with the database authority (`django_ray_lease_policy`, seeded to `60s` by migration `0028`; migration `0029_lease_engine_and_hot_indexes` adds DB-clock `lease_expires_at`, `lease_policy_revision`, widened `queue_name`, and partial hot-path/purge indexes) and use `django_ray_worker_ready` for Kubernetes `readinessProbe`.
+  - For multi-cluster load splitting, failover, and draining: either run pull-based per-island `ray_core` workers (`--cluster=ray://...` per cluster or `--local` alongside `ray start --head --include-dashboard=false` on headless GPU hosts) against the shared PostgreSQL DB, or configure centralized `ray_job` target pools (`DJANGO_RAY["TARGETS"]` + `OPTIONS["RAY_TARGETS"]`, keeping the private Dashboard HTTP agent on `:8265` for `/api/jobs/` while setting browser `DASHBOARD_URL: None` when unexposed, `STATE: "draining"` for live cluster maintenance, and `TARGET_FAILOVER_*` for same-attempt `request_started == False` failover).
+  - Keep `WORKER_LEASE_SECONDS` aligned with the database authority (`django_ray_lease_policy`, seeded to `60s` by migration `0028`; migration `0029_lease_engine_and_hot_indexes` adds DB-clock `lease_expires_at`, `lease_policy_revision`, widened `queue_name`, and partial hot-path/purge indexes; migration `0030_ray_target_pool_and_attempt_provenance` adds nullable target-pool intent and attempt provenance) and use `django_ray_worker_ready` for Kubernetes `readinessProbe`.
 
 ## Source map
 
@@ -138,6 +140,7 @@ its HTTP API are examples and are not installed as public django-ray APIs.
 - `src/django_ray/runner/sync.py`: synchronous in-process runner (`SyncRunner`).
 - `src/django_ray/runner/ray_core.py`: low-overhead Ray Core submission.
 - `src/django_ray/runner/ray_job.py`: Ray Job submission and reconciliation.
+- `src/django_ray/runner/target_pool.py`: weighted/priority Ray target pool selector, circuit-breaker cooldown, single-flight half-open probing, and pre-submit error classification.
 - `src/django_ray/observability.py`: versioned durable and optional live-Ray services.
 - `src/django_ray/metrics.py`: bounded-cardinality Prometheus rendering with TTL caching.
 - `testproject/apps/cluster_tasks/`: executable workflow and RuntimeEnv examples.

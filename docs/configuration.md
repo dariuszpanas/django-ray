@@ -54,6 +54,13 @@ Ray Core workers choose one cluster when the process starts, through `--local`,
 separate queues and task-manager processes when Ray Core workloads must target
 different clusters.
 
+For multi-cluster Ray Job load splitting, automatic pre-submit failover, and live cluster
+draining, define named targets in `DJANGO_RAY["TARGETS"]` and reference them from a backend
+alias with `OPTIONS["RAY_TARGETS"]` (mutually exclusive with `OPTIONS["RAY_ADDRESS"]`).
+See [Multi-Cluster and Headless GPU Deployments](deployment/multi-cluster.md) for both
+pull-based per-island `ray_core` workers (including `--include-dashboard=false` headless GPU
+hosts) and centralized `ray_job` target pools.
+
 ### Backend runner affinity
 
 Backend aliases are compatible with every worker mode by default. Set
@@ -168,6 +175,10 @@ matches your data size and failure boundary:
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `RAY_ADDRESS` | `str \| None` | `"auto"` | Ray cluster address (`"auto"` locally, `"ray://host:port"` for Ray Client, or HTTP(S) Jobs URL; validated lazily so `--sync` does not require it) |
+| `TARGETS` | `dict[str, dict]` | `{}` | Named Ray targets (`RAY_ADDRESS`, `DASHBOARD_URL`, `STATE_API_ADDRESS`, runtime-only `HEADERS`/`TLS_VERIFY`, `WEIGHT`, `PRIORITY`, `STATE`) for multi-cluster `RAY_TARGETS` pools |
+| `TARGET_FAILOVER_COOLDOWN_SECONDS` | `float \| int` | `30.0` | Per-target circuit-breaker cooldown (`0.0`-`3600.0`s) after definite pre-submit transport failures (`request_started == False`) |
+| `TARGET_FAILOVER_MAX_CANDIDATES` | `int` | `4` | Maximum distinct active pool targets tried in one pre-submit failover sequence (`1`-`32`) |
+| `TARGET_FAILOVER_BUDGET_SECONDS` | `float \| int` | `15.0` | Total wall-clock budget (`0.5`-`300.0`s) for pre-submit failover candidates within one submission attempt |
 | `RAY_RUNTIME_ENV` | `dict` | `{}` | Ray runtime environment configuration |
 | `RAY_STATE_API_ADDRESS` | `str \| None` | `None` | Ray dashboard URL used for live task state and log lookup |
 | `RAY_STATE_API_TIMEOUT_SECONDS` | `int` | `5` | Timeout for optional Ray state and log queries |

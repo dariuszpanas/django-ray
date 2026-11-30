@@ -357,6 +357,15 @@ Recovery:
 2. Restart workers after Ray is healthy.
 3. Verify pending tasks move back to `QUEUED`/`RUNNING`.
 
+For multi-cluster `ray_job` target pools (`DJANGO_RAY["TARGETS"]` + `RAY_TARGETS`), definite
+pre-submit transport/gateway failures (`request_started == False`) automatically trip the
+failing target's circuit-breaker cooldown (`TARGET_FAILOVER_COOLDOWN_SECONDS`) and divert
+the same attempt to healthy active pool members. If every active target is down or currently
+being probed, workers raise retryable `TargetPoolUnavailableError` and rely on normal retry
+backoff. For planned head maintenance, set `TARGETS[key]["STATE"] = "draining"` so new work
+routes around the cluster while already-submitted attempts keep polling and reconciling; see
+[Live Cluster Draining and Maintenance](deployment/multi-cluster.md#live-cluster-draining-and-maintenance).
+
 ### 7) Cancellation Stuck In CANCELLING
 
 Symptoms:
@@ -484,6 +493,16 @@ SELECT schema_version,
        updated_at
 FROM django_ray_taskexecutionprotocolpolicy
 WHERE singleton_key = 1;
+```
+
+```sql
+-- Active executions grouped by named Ray target (useful during cluster draining)
+SELECT ray_target_key, state, COUNT(*) AS count
+FROM django_ray_raytaskexecution
+WHERE ray_target_key IS NOT NULL
+  AND state IN ('RUNNING', 'CANCELLING')
+GROUP BY ray_target_key, state
+ORDER BY ray_target_key, state;
 ```
 
 ```sql
