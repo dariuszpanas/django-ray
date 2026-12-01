@@ -129,7 +129,7 @@ audit-dependencies:
 	python scripts/audit_runtime_dependencies.py
 
 # Primary test runner; override PYRN=pyrn to use a global installation.
-PYRN ?= uvx --isolated pyrn==0.3.0
+PYRN ?= uvx --isolated pyrn==0.3.1
 
 # Run all tests with pyrn
 test:
