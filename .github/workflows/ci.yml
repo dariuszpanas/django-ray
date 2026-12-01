@@ -216,7 +216,7 @@ jobs:
         timeout-minutes: 2
         env:
           DJANGO_RAY_REQUIRE_NATIVE_DEBUGGER: "1"
-        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
         with:
           command: run
           repo: .
@@ -229,7 +229,7 @@ jobs:
           targets: tests/unit/test_observe_pytest_exit.py
 
       - name: Run portable tests with pyrn
-        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
         with:
           command: run
           repo: .
@@ -424,7 +424,7 @@ jobs:
       - name: Run PostgreSQL coordination and polling tests
         env:
           COVERAGE_CORE: "sysmon"
-        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
         with:
           command: run
           repo: .
@@ -654,7 +654,7 @@ jobs:
           fi
 
       - name: Set up pyrn
-        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
         with:
           command: doctor
           repo: .
@@ -784,7 +784,7 @@ jobs:
             pyrn-cas-v1-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-
 
       - name: Run tooling tests with pyrn
-        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
         with:
           command: run
           repo: .
@@ -797,10 +797,11 @@ jobs:
           cache: "true"
           cache-dir: ${{ runner.temp }}/pyrn-cache
           metrics-kv: "true"
+          extra-args: "-p no:locust"
           markers: tooling and not repo_policy and not live_cluster and not real_ray and (not postgresql or sqlite_compatible)
 
       - name: Run repo-policy tests without TIA or cache
-        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
         with:
           command: run
           repo: .
@@ -830,7 +831,7 @@ jobs:
         timeout-minutes: 2
         env:
           REQUIRE_HTTP_RECYCLE_PROOF: "1"
-        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
         with:
           command: run
           repo: .
@@ -965,6 +966,7 @@ jobs:
         run: |
           uv lock --upgrade --python ${{ matrix.python-version }}
           uv sync --python ${{ matrix.python-version }}
+          git checkout -- uv.lock
 
       - name: Fingerprint resolved environment
         id: env-hash
@@ -988,7 +990,7 @@ jobs:
         env:
           PYTHONFAULTHANDLER: "1"
           RAY_ENABLE_UV_RUN_RUNTIME_ENV: "0"
-        uses: dariuszpanas/pyrn@b68e61bc8054fac9e26761e134a9a44b198d1ecd # v0.3.0
+        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
         with:
           command: run
           repo: .
@@ -1001,6 +1003,7 @@ jobs:
           cache: "true"
           cache-dir: ${{ runner.temp }}/pyrn-cache
           metrics-kv: "true"
+          extra-args: "-p no:locust"
           markers: not live_cluster and not real_ray and not tooling and (not postgresql or sqlite_compatible)
 
       - name: Save pyrn CAS cache

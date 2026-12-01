@@ -24,6 +24,7 @@ extra_full_triggers = [
 [runner]
 worker_mem_mb = 350
 pure_autouse_guards = ["_restore_execution_protocol_rollout_seed"]
+pure_collection_hooks = ["tests/conftest.py", "scripts/pytest_taxonomy.py"]
 serial_markers = ["real_ray", "live_cluster", "postgresql"]
 tainted_markers = ["real_ray", "live_cluster", "postgresql", "compiled_graph_opt_in"]
 tainted_fixtures = ["live_server", "ray_cluster", "module_ray_cluster", "live_ray_cluster"]
