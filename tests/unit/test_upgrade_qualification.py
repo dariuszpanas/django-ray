@@ -250,7 +250,7 @@ def test_archive_failure_retains_failed_manifest_without_rehashing_missing_file(
     assert ElementTree.fromstring(output["junit.xml"]).attrib["failures"] == "1"
 
 
-@pytest.mark.parametrize("baseline", ["0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.7.1"])
+@pytest.mark.parametrize("baseline", ["0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.7.1", "0.8.0"])
 def test_reviewed_baseline_selection_matches_candidate_source(baseline):
     root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
@@ -289,6 +289,7 @@ def test_baseline_defaults_and_image_allowlist_preserve_reviewed_history():
     assert result.stdout.strip() == "0.4.0"
     assert contract.BASELINES["0.7.0"] == "d8204c9e368336077396679a3019f7f300211e06"
     assert contract.BASELINES["0.7.1"] == "e72aaaa3cc7c15074b1f191c6e845a8008369b5d"
+    assert contract.BASELINES["0.8.0"] == "7c26cc9e451f16f2407b88c30ef5156b5c37f1b7"
     dockerfile = (root / "qualification/upgrade/Dockerfile").read_text()
     assert set(re.findall(r"'([0-9a-f]{40})'", dockerfile)) == set(contract.BASELINES.values())
     compose = yaml.safe_load((root / "qualification/upgrade/data.yaml").read_text())
@@ -360,6 +361,7 @@ def test_equal_version_baseline_and_candidate_keep_distinct_verified_sources(
         ("0.6.0", "2.58.0"),
         ("0.7.0", "2.58.0"),
         ("0.7.1", "2.58.0"),
+        ("0.8.0", "2.60.0"),
     ],
 )
 def test_native_equal_versions_select_phase_owned_environment(
@@ -378,6 +380,7 @@ def test_native_equal_versions_select_phase_owned_environment(
         )
         assert command[0] == expected_python
         assert command[-2] == module
+        assert kwargs["environment"]["HOME"] == str(tmp_path / f"home-{phase}")
         assert kwargs["environment"]["PYTHONPATH"].split(os.pathsep)[0] == str(target)
         config = json.loads(kwargs["environment"]["DJANGO_RAY_UPGRADE_CONFIG"])
         assert config["expected_ray_version"] == (
@@ -400,7 +403,7 @@ def test_native_equal_versions_select_phase_owned_environment(
     assert observed["module"] == module and observed["phase"] == phase
 
 
-@pytest.mark.parametrize("expected", [None, "2.59.0", "2.60.0", "2.60", True, ["2.60.1"]])
+@pytest.mark.parametrize("expected", [None, "2.59.0", "2.60.2", "2.60", True, ["2.60.1"]])
 def test_native_settings_reject_missing_or_unreviewed_ray_version(tmp_path, monkeypatch, expected):
     config = {
         "database": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"},
@@ -414,7 +417,7 @@ def test_native_settings_reject_missing_or_unreviewed_ray_version(tmp_path, monk
         runpy.run_module("qualification.upgrade.native_settings")
 
 
-@pytest.mark.parametrize("expected", ["2.56.0", "2.58.0", "2.60.1"])
+@pytest.mark.parametrize("expected", ["2.56.0", "2.58.0", "2.60.0", "2.60.1"])
 @pytest.mark.parametrize("matches", [True, False])
 def test_native_task_refuses_ray_mismatch_before_effects(
     settings, monkeypatch, tmp_path, expected, matches
@@ -477,7 +480,7 @@ def test_sqlite_restore_checks_django_constraints_and_closes_connections(tmp_pat
     (tmp_path / "backup").unlink()
 
 
-@pytest.mark.parametrize("version", ["0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.7.1"])
+@pytest.mark.parametrize("version", ["0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.7.1", "0.8.0"])
 @pytest.mark.parametrize("refusal", ["25006", "unexpected-error", "accepted"])
 def test_native_graph_read_only_fence_is_independent_of_module_layout(
     monkeypatch, version, refusal

@@ -12,18 +12,16 @@ stopped-writer upgrade. Mixed-version task managers, rolling execution handoff a
 continued execution of old payload formats are outside that product commitment.
 Ray Jobs remains a supported current execution mode.
 
-Released 0.7.1 is the baseline for ongoing candidate qualification in the
+Released 0.8.0 is the baseline for ongoing candidate qualification in the
 [upgrade recipes](https://github.com/dariuszpanas/django-ray/blob/main/qualification/upgrade/README.md).
-Their data matrix also retains 0.4.0, 0.5.0, 0.6.0 and 0.7.0 historical coverage.
-The 0.8.0 baseline raises the Ray minimum to 2.60.1; the released
-0.7.1 source and locked environment remain the earlier side of that rehearsal.
+Their data matrix also retains 0.4.0, 0.5.0, 0.6.0, 0.7.0 and 0.7.1 historical coverage.
+The 0.8.0 release uses Ray 2.60.0 and migration leaf `0028_worker_lease_policy`,
+while the current candidate requires Ray 2.60.1 and migrations through
+`0030_ray_target_pool_and_attempt_provenance`.
 Selecting a baseline does not supply passing evidence or accept a later release.
-The [0.7.1 to 0.8.0 candidate guide](deployment/upgrading-from-0.7.md) documents
-the coordinated Ray update, unchanged migration leaf and rollback decision
-boundary. Its final versioned source still requires release qualification.
-The [0.6.0 to 0.7.0 upgrade guide](deployment/upgrading-from-0.6.md) records that
-released Beta boundary and its qualification requirements. The
-[0.5.0 to 0.6.0 guide](deployment/upgrading-from-0.5.md) and
+The [0.7.1 to 0.8.0 upgrade guide](deployment/upgrading-from-0.7.md) documents
+that released boundary, while the [0.6.0 to 0.7.0 upgrade guide](deployment/upgrading-from-0.6.md),
+[0.5.0 to 0.6.0 guide](deployment/upgrading-from-0.5.md), and
 [0.4.0 to 0.5.0 procedure](deployment/upgrading-0.5.md) remain the historical
 guides for their released boundaries.
 

@@ -286,6 +286,8 @@ def _code_rollback_read(root, artifacts):
     migrations = set(MigrationRecorder(connection).applied_migrations())
     assert ("django_ray", "0027_workflow_reporting_diagnostics") in migrations
     assert ("django_ray", "0028_worker_lease_policy") in migrations
+    assert ("django_ray", "0029_lease_engine_and_hot_indexes") in migrations
+    assert ("django_ray", "0030_ray_target_pool_and_attempt_provenance") in migrations
     observations = _historical(root, artifacts, inert=False)
     task_id = (root / "candidate-task-id").read_text(encoding="utf-8")
     assert RayTaskExecution.objects.count() == len(FIXTURE_IDS) + 1

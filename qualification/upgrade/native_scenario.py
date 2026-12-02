@@ -25,10 +25,21 @@ from qualification.upgrade.contract import (
 )
 from qualification.upgrade.prepare import verify_archive
 
+BASELINE_RAY_VERSIONS = {
+    "0.4.0": "2.56.0",
+    "0.5.0": "2.58.0",
+    "0.6.0": "2.58.0",
+    "0.7.0": "2.58.0",
+    "0.7.1": "2.58.0",
+    "0.8.0": "2.60.0",
+}
+
 
 def phase(root, backend, name, target, *, database, artifacts, runner, crash_manager=False):
     released = name.startswith("baseline")
     python = data.RELEASED_PYTHON if released else Path(sys.executable)
+    phase_home = root / f"home-{name}"
+    phase_home.mkdir(mode=0o700, exist_ok=True)
     db = (
         {
             "ENGINE": "django.db.backends.sqlite3",
@@ -50,6 +61,7 @@ def phase(root, backend, name, target, *, database, artifacts, runner, crash_man
     )
     env = wheel._subprocess_environment(install_target=target, source_root=data.ROOT)
     env.update(
+        HOME=str(phase_home),
         DJANGO_RAY_UPGRADE_BASELINE=BASELINE_VERSION,
         PATH=str(python.parent) + os.pathsep + env.get("PATH", ""),
         DJANGO_SETTINGS_MODULE="qualification.upgrade.native_settings",
@@ -59,9 +71,9 @@ def phase(root, backend, name, target, *, database, artifacts, runner, crash_man
                 "database": db,
                 "artifacts": str(artifacts),
                 "runner": runner,
-                "expected_ray_version": ("2.56.0" if BASELINE_VERSION == "0.4.0" else "2.58.0")
-                if released
-                else "2.60.1",
+                "expected_ray_version": (
+                    BASELINE_RAY_VERSIONS[BASELINE_VERSION] if released else "2.60.1"
+                ),
                 "crash_manager": crash_manager and name == "candidate-run",
                 "legacy_failure_probe": name == "candidate-legacy-failure",
                 "worker_mode_probe": name == "candidate-run"

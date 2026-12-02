@@ -1618,7 +1618,7 @@ def test_native_upgrade_runs_bounded_recipes_after_exact_source_checkpoint() -> 
         {"recipe": "jobs-crash", "service": "jobs"},
         {"recipe": "core-loss", "service": "native"},
     ]
-    assert job["env"]["DJANGO_RAY_UPGRADE_BASELINE"] == "0.7.1"
+    assert job["env"]["DJANGO_RAY_UPGRADE_BASELINE"] == "0.8.0"
     steps = job["steps"]
     checkout = steps[0]["with"]
     assert checkout["ref"] == job["env"]["SOURCE_SHA"]

@@ -19,8 +19,9 @@ be accomplished by editing the registry and documentation together.
 ## Delivery sequence after 0.7
 
 Version [0.7.0](https://github.com/dariuszpanas/django-ray/releases/tag/v0.7.0)
-was published on 2026-10-18 and [0.7.1](https://github.com/dariuszpanas/django-ray/releases/tag/v0.7.1)
-was published on 2026-10-27 with the Beta classifier. The 0.7.x line includes bounded read-only
+was published on 2026-10-18, [0.7.1](https://github.com/dariuszpanas/django-ray/releases/tag/v0.7.1)
+was published on 2026-10-27, and [0.8.0](https://github.com/dariuszpanas/django-ray/releases/tag/v0.8.0)
+was published on 2026-11-08 with the Beta classifier. The 0.7.x and 0.8.x lines include bounded read-only
 diagnostics, shared worker lease policy, retained RuntimeEnv maintenance and opt-in
 required encryption. These delivered controls contribute to operational hardening;
 their release does not satisfy the broader operator-controls criterion or accept
@@ -33,8 +34,8 @@ tracks the remaining work. Closed issues for API definitions, readiness
 validation, and an earlier release's upgrade rehearsal establish those
 deliverables; they do not accept a later release candidate.
 
-The upgrade recipes select released 0.7.1 for current native rehearsal and include
-it alongside the historical 0.4.0, 0.5.0, 0.6.0 and 0.7.0 database lanes. Each final
+The upgrade recipes select released 0.8.0 for current native rehearsal and include
+it alongside the historical 0.4.0, 0.5.0, 0.6.0, 0.7.0 and 0.7.1 database lanes. Each final
 candidate still needs source-matched passing receipts and the complete coordinated
 upgrade review; adding this baseline does not change any readiness status.
 
