@@ -526,18 +526,18 @@ def main():
                 cursor.execute("SET default_transaction_read_only=on")
                 cursor.execute("SHOW default_transaction_read_only")
                 assert cursor.fetchone() == ("on",)
-        assert (
-            MigrationRecorder.Migration.objects.filter(
-                app="django_ray", name="0027_workflow_reporting_diagnostics"
-            ).count()
-            == 1
-        )
-        assert (
-            MigrationRecorder.Migration.objects.filter(
-                app="django_ray", name="0028_worker_lease_policy"
-            ).count()
-            == 1
-        )
+        for migration_name in (
+            "0027_workflow_reporting_diagnostics",
+            "0028_worker_lease_policy",
+            "0029_lease_engine_and_hot_indexes",
+            "0030_ray_target_pool_and_attempt_provenance",
+        ):
+            assert (
+                MigrationRecorder.Migration.objects.filter(
+                    app="django_ray", name=migration_name
+                ).count()
+                == 1
+            )
         observations["post_write_tasks_read"] = read_history(root, "candidate-history.json")
         assert observations["post_write_tasks_read"] == 9
         observations["database_read_only"] = True

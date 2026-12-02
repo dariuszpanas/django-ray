@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add released `0.8.0` (Ray `2.60.0`, migration `0028_worker_lease_policy`) to
+  the upgrade data qualification matrix alongside historical `0.4.0`–`0.7.1`
+  baselines, select `0.8.0` for all four native upgrade recipes with isolated
+  per-phase `HOME` directories for Ray 2.60 local auth-token files, and assert
+  migrations `0029` and `0030` are retained in read-only rollback checks.
+
 - Support runtime-only `AUTH_TOKEN` and file-backed `AUTH_TOKEN_PATH` on named
   targets in `DJANGO_RAY["TARGETS"]` (mutually exclusive with each other and
   with an explicit `Authorization` header in `HEADERS`), with fresh disk reads
