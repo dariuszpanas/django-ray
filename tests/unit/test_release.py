@@ -167,9 +167,10 @@ def test_semantic_version_order_places_final_after_prereleases() -> None:
 
 
 def test_release_versions_match_repository_sources() -> None:
-    assert release._read_pyproject_version(ROOT) == "0.8.0"
-    assert release._read_module_version(ROOT) == "0.8.0"
-    assert release._read_lock_version(ROOT) == "0.8.0"
+    assert release._read_pyproject_version(ROOT) == "0.9.0"
+    assert release._read_module_version(ROOT) == "0.9.0"
+    assert release._read_leaf_version(ROOT) == "0.9.0"
+    assert release._read_lock_version(ROOT) == "0.9.0"
 
 
 def test_readiness_v1_contract_latches_criterion_ownership() -> None:
@@ -528,6 +529,7 @@ def test_release_version_mismatch_is_actionable(tmp_path: Path) -> None:
     module = tmp_path / "src" / "django_ray"
     module.mkdir(parents=True)
     (module / "__init__.py").write_text('__version__ = "0.3.1"\n', encoding="utf-8")
+    (module / "_version.py").write_text('__version__ = "0.3.1"\n', encoding="utf-8")
 
     with pytest.raises(ValueError, match="do not agree"):
         validate_release_version(tmp_path, "v0.3.0")
@@ -542,9 +544,25 @@ def test_release_lock_version_mismatch_is_actionable(tmp_path: Path) -> None:
     module = tmp_path / "src" / "django_ray"
     module.mkdir(parents=True)
     (module / "__init__.py").write_text('__version__ = "0.4.0"\n', encoding="utf-8")
+    (module / "_version.py").write_text('__version__ = "0.4.0"\n', encoding="utf-8")
 
     with pytest.raises(ValueError, match=r"uv\.lock=0\.3\.1"):
         validate_release_version(tmp_path, "v0.4.0")
+
+
+def test_release_leaf_version_mismatch_is_actionable(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.9.0"\n', encoding="utf-8")
+    (tmp_path / "uv.lock").write_text(
+        '[[package]]\nname = "django-ray"\nversion = "0.9.0"\nsource = { editable = "." }\n',
+        encoding="utf-8",
+    )
+    module = tmp_path / "src" / "django_ray"
+    module.mkdir(parents=True)
+    (module / "__init__.py").write_text('__version__ = "0.9.0"\n', encoding="utf-8")
+    (module / "_version.py").write_text('__version__ = "0.8.0"\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"django_ray\._version\.__version__=0\.8\.0"):
+        validate_release_version(tmp_path, "v0.9.0")
 
 
 def test_release_changelog_requires_an_empty_unreleased_section(tmp_path: Path) -> None:
@@ -919,6 +937,7 @@ def _write_testpypi_candidate_fixture(root: Path, *, lock_version: str = "0.4.0"
     module = root / "src" / "django_ray"
     module.mkdir(parents=True)
     (module / "__init__.py").write_text('__version__ = "0.4.0"\n', encoding="utf-8")
+    (module / "_version.py").write_text('__version__ = "0.4.0"\n', encoding="utf-8")
     changelog = root / "docs" / "changelog.md"
     changelog.parent.mkdir()
     changelog.write_text(
@@ -1092,6 +1111,7 @@ def test_release_candidate_validation_accepts_consistent_fixture(
     module = tmp_path / "src" / "django_ray"
     module.mkdir(parents=True)
     (module / "__init__.py").write_text('__version__ = "0.4.0"\n', encoding="utf-8")
+    (module / "_version.py").write_text('__version__ = "0.4.0"\n', encoding="utf-8")
     changelog = tmp_path / "docs" / "changelog.md"
     changelog.parent.mkdir()
     changelog.write_text(

@@ -7,19 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-01
+
 ### Added
+
+- Add multi-cluster named Ray target pools (#700):
+  - Named `DJANGO_RAY["TARGETS"]` configuration in `django_ray.conf.targets`
+    with isolated per-target `RAY_ADDRESS`, `DASHBOARD_URL`, `STATE_API_ADDRESS`,
+    `HEADERS`, `TLS_VERIFY` (emitting `django_ray.W004` when `False`), `WEIGHT`,
+    `PRIORITY`, and `STATE` (`"active"` / `"draining"`), plus runtime-only
+    `AUTH_TOKEN` and file-backed `AUTH_TOKEN_PATH` (mutually exclusive with each
+    other and with an explicit `Authorization` header in `HEADERS`), with fresh
+    disk reads for live Kubernetes/Vault secret rotation across Ray Job
+    Submission, State API, and Log API clients.
+  - Migration `0030_ray_target_pool_and_attempt_provenance` adding nullable
+    `ray_target_pool` and `ray_target_key` (with partial index
+    `ray_task_target_key_idx`) on `RayTaskExecution`, plus non-editable nullable
+    `execution_generation`, `ray_target_key`, `ray_job_id`, and `ray_address`
+    provenance fields on `TaskAttempt`, alongside `TASKS[alias]["OPTIONS"]["RAY_TARGETS"]`.
+  - Priority + smooth weighted round-robin target pool selector, bounded
+    per-target circuit-breaker cooldown, single-flight half-open probing, and
+    transparent same-attempt pre-submit failover strictly while
+    `request_started == False` (`django_ray.runner.target_pool`,
+    `TARGET_FAILOVER_COOLDOWN_SECONDS`, `TARGET_FAILOVER_MAX_CANDIDATES`, and
+    `TARGET_FAILOVER_BUDGET_SECONDS`).
+  - Target-aware Django Admin dashboard deep links, live State/Log API
+    observability, and the
+    [Multi-Cluster & Headless GPU guide](deployment/multi-cluster.md).
+
+- Add migration `0029_lease_engine_and_hot_indexes` introducing database-clock
+  `lease_expires_at` (unindexed to preserve PostgreSQL HOT heartbeat updates),
+  `lease_policy_revision`, widened `TaskWorkerLease.queue_name` (1,024 chars),
+  and partial composite hot-path and purge indexes on `RayTaskExecution` and
+  `TaskAttempt` while preserving SQLite triggers around table rebuilds.
+
+- Add Django 6 Tasks parity and declarative task contracts:
+  `@task(takes_context=True)` (`TaskContext`), `validate_task()`,
+  `transaction.on_commit()` `django.tasks.signals` dispatch, fail-loud
+  `RayTaskResult` (`ResultUnavailableError` / `InputPayloadUnavailableError`),
+  declarative `@ray_task` (`django_ray.decorators`), unified internal
+  `_blob_storage.py`, and bounded DB-first `django_ray_purge_executions`.
+
+- Add Workflow DSL 2.0 (`WorkflowExpr`, `|`, `&`, `pipe`, `parallel`, `branch`,
+  and secret-free `explain_workflow()` in `django_ray.workflow.dsl`) and wire
+  composite preparation (`stage_workflow_progress_initial_publication()`) into
+  `persist_workflow_progress_publication()` (#775).
+
+- Wire opt-in lifecycle tracing (`TRACING_ENABLED`, `TRACING_SAMPLE_RATE`,
+  `TRACING_MAX_WORKFLOW_NODE_SPANS`, lazy `OpenTelemetryTracer`, optional
+  `django-ray[otel]` extra), add cached Prometheus `/metrics` aggregates
+  (`METRICS_CACHE_TTL_SECONDS`, default `5.0s`), add read-only local
+  `django_ray_replay` debugging (`--dry-run` / `--pdb`), add graceful
+  `django_ray_worker --drain` passive quiescence mode, and add an in-Admin
+  workflow DAG modal inspector and replay command bar.
 
 - Add released `0.8.0` (Ray `2.60.0`, migration `0028_worker_lease_policy`) to
   the upgrade data qualification matrix alongside historical `0.4.0`–`0.7.1`
   baselines, select `0.8.0` for all four native upgrade recipes with isolated
   per-phase `HOME` directories for Ray 2.60 local auth-token files, and assert
   migrations `0029` and `0030` are retained in read-only rollback checks.
-
-- Support runtime-only `AUTH_TOKEN` and file-backed `AUTH_TOKEN_PATH` on named
-  targets in `DJANGO_RAY["TARGETS"]` (mutually exclusive with each other and
-  with an explicit `Authorization` header in `HEADERS`), with fresh disk reads
-  for live Kubernetes/Vault secret rotation across Ray Job Submission, State
-  API, and Log API clients.
 
 - Add an opt-in, owner-admitted PostgreSQL maintenance query-plan diagnostic with
   fixed synthetic profiles, source-derived query capture and bounded evidence.
@@ -33,6 +79,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retain a bounded direct Application qualification witness with run/attempt,
   source, image, step and receipt-upload identities. This records provenance
   inputs for #469; it does not authenticate old results or enable reuse.
+
+### Changed
+
+- Raise the `0.9.0` Ray minimum and contributor lock from `2.60.0` to `2.60.1`
+  (and update locked `brotli` to `1.2.1` for CVE-2026-111497 and `werkzeug` to
+  `3.1.9` for PYSEC-2026-4312), aligning `Dockerfile.ray`, Kubernetes manifests,
+  qualification images/probes, CI minimum/Data pins, and the dormant
+  exact-version target probe. Ray `2.60.1` tightens `~/.ray` (`0700`) and
+  `~/.ray/auth_token` (`0600`) permissions, fixes Python 3.14 async actor
+  recursion errors, and updates Ray Data fixes. See the
+  [Ray 2.60.1 review](compatibility.md#ray-2601-baseline-for-090).
+
+- Switch default `RUNNER` to `"ray_core"` with `RAY_ADDRESS="auto"` and enforce
+  default `INSTALLED_APPS`-based callable allowlists (`ALLOWED_CALLABLE_MODULES`
+  is required for callables outside `INSTALLED_APPS`). See the
+  [0.8.0 to 0.9.0 upgrade guide](deployment/upgrading-from-0.8.md).
+
+- Decompose `django_ray_worker` into modular `django_ray.worker/*` and
+  `django_ray.admin` into `django_ray.admin_views/*` (with CSP-safe WCAG AA
+  state badges and parent-scoped `TaskAttemptAdmin` permissions); add
+  `IndexedActiveTaskMap` for `O(log N)` active Ray Job page selection, batched
+  deferred orphan/reconciliation/claim/lifecycle projections (#718), Ray
+  variadic batch result unboxing (`append_batch_values`), and lock-free workflow
+  progress reads.
+
+- Enable `django_ray_doctor` exit-`0` reporting when all required checks pass
+  (listing deferred remote probes explicitly), standardize `--format`/`--json`
+  CLI flags across management commands, and update documentation, real Admin
+  and landing screenshots, and `llms.txt`.
+
+- Adopt `pyrn` v0.3.1 as the primary Linux test runner, upgrade YAGA CLI,
+  Action, and policies to `0.7.0`, enforce strict `ty` rules (`0.0.102`), 38
+  per-module coverage floors, and acyclic import-graph conformance, parallelize
+  `Upgrade Native` recipes and shard `Application Core` across three jobs, and
+  retire the obsolete Compiled Graph KubeRay pilot harness and legacy
+  test-planning shadow workflows.
 
 ### Fixed
 
@@ -52,6 +134,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to `QUEUED` with exponential backoff so invalid or rotating tokens do not burn
   `MAX_TASK_ATTEMPTS`, and add actionable diagnostics for Ray Client (`ray://`)
   auth timeouts and read-only `~/.ray` permission failures.
+
+- Reject wrapped TLS errors (`ssl.SSLError` / `requests` / `urllib3` causes)
+  during target pre-submit failover, exclude occupied half-open probes from
+  last-resort cooldown fallback, and preserve the legacy global
+  `RAY_STATE_API_ADDRESS` override.
+
+- Harden `RayCoreRunner` non-bricking cancellation, skip cancelling
+  already-ready Ray `ObjectRef`s, preserve task failures when exception message
+  rendering raises, reject NUL execution-list filters before querying, honor
+  selected State API dashboard addresses, and restore the dynamic migration leaf
+  in lease migration test teardowns.
+
+- Harden `Dockerfile`, `Dockerfile.dev`, `Dockerfile.ray`, and Kubernetes
+  manifests with explicit non-root security contexts, dropped capabilities,
+  sibling `/result-storage` mounts, and `k8s/base/network-policy.yaml`, and
+  harden `testproject` production defaults, unified API error envelopes, and
+  landing-page accessibility.
 
 - Require Application qualification to compare both served Admin scripts with
   source-derived image bytes and inspect the regular web runtime image separately
@@ -239,14 +338,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Raise the 0.8.0 Ray minimum and contributor lock to `2.60.1` (and update
-  locked `brotli` to `1.2.1` for CVE-2026-111497 and `werkzeug` to `3.1.9` for
-  PYSEC-2026-4312), aligning `Dockerfile.ray`, Kubernetes manifests,
-  qualification images/probes, CI minimum/Data pins, and the dormant
-  exact-version target probe. Ray `2.60.1` tightens `~/.ray` (`0700`) and
-  `~/.ray/auth_token` (`0600`) permissions, fixes Python 3.14 async actor
-  recursion errors, and updates Ray Data fixes. See the
-  [Ray 2.60.1 review](compatibility.md#ray-2601-baseline-for-080).
 - Raise the 0.8.0 Ray minimum and contributor lock to 2.60.0, align
   current deployment images, CI minimums, and the application-owned Data recipe,
   and update the dormant exact-version target probe without activating target
@@ -256,7 +347,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   native upgrade scenarios, retaining older baseline and receipt history.
   Python 3.15 remains preparation-only; the Ray Client startup limitation and
   empty native Compiled Graph capability set remain in force. See the
-  [Ray 2.60 review](compatibility.md#ray-2601-baseline-for-080) for authentication,
+  [Ray 2.60 review](compatibility.md#ray-2601-baseline-for-090) for authentication,
   RuntimeEnv, Data, and security changes. Release acceptance requires the final
   candidate's applicable qualification evidence.
 - Upgrade repository YAGA tooling and GitHub Actions integration to released YAGA
@@ -2504,7 +2595,8 @@ Initial release.
 - Ray 2.53.0+
 - PostgreSQL (recommended) or SQLite
 
-[Unreleased]: https://github.com/dariuszpanas/django-ray/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/dariuszpanas/django-ray/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/dariuszpanas/django-ray/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/dariuszpanas/django-ray/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/dariuszpanas/django-ray/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/dariuszpanas/django-ray/compare/v0.6.0...v0.7.0

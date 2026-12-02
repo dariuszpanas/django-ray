@@ -164,20 +164,22 @@ def test_zensical_enables_code_copy_and_search_suggest() -> None:
     assert "search.highlight" in features
 
 
-def test_docs_have_no_escaped_admonition_quotes_and_match_0029_upgrade_delta() -> None:
+def test_docs_have_no_escaped_admonition_quotes_and_match_0029_0030_upgrade_delta() -> None:
     for path in sorted(DOCS.rglob("*.md")):
         content = path.read_text(encoding="utf-8")
         assert r"\"disallow\"" not in content, (
             f"{path.relative_to(ROOT)} contains backslash-escaped quotes in admonition title"
         )
 
-    upgrade_07 = (DOCS / "deployment" / "upgrading-from-0.7.md").read_text(encoding="utf-8")
-    assert "0029_lease_engine_and_hot_indexes" in upgrade_07
-    assert "no django-ray database migration delta from 0.7.1" not in upgrade_07.lower()
+    upgrade_08 = (DOCS / "deployment" / "upgrading-from-0.8.md").read_text(encoding="utf-8")
+    assert "0029_lease_engine_and_hot_indexes" in upgrade_08
+    assert "0030_ray_target_pool_and_attempt_provenance" in upgrade_08
+    assert "no django-ray database migration delta" not in upgrade_08.lower()
 
     compat = (DOCS / "compatibility.md").read_text(encoding="utf-8")
     assert "0029_lease_engine_and_hot_indexes" in compat
-    assert "no migration delta after 0.7.1" not in compat.lower()
+    assert "0030_ray_target_pool_and_attempt_provenance" in compat
+    assert "no migration delta after 0.8.0" not in compat.lower()
 
 
 def test_docs_png_assets_have_valid_png_headers() -> None:

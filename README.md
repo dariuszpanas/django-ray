@@ -73,7 +73,7 @@ bounded terminal workflow DAG inspection with WCAG-AA status badges:
 
 - Python 3.12, 3.13, or 3.14
 - Django 6.0.8+
-- Ray 2.60.1+ for the 0.8.0 baseline (released 0.7.x uses 2.58.0+)
+- Ray 2.60.1+ for the 0.9.0 baseline (released 0.8.0 uses 2.60.0+; released 0.7.x uses 2.58.0+)
 
 Python 3.15 has a preparatory compatibility check without Ray Core. Full runtime
 support remains blocked by upstream Ray wheels; use Python 3.12–3.14 for installation
@@ -81,10 +81,10 @@ and execution. See the [Python 3.15 policy](https://django-ray.readthedocs.io/en
 
 > **Upgrading an existing Beta deployment?** Beta releases use a coordinated stopped-writer
 > upgrade (pause producers, drain active queues with `django_ray_worker --drain`, back up database
-> and artifacts, apply migrations including `0029_lease_engine_and_hot_indexes`, and replace all
-> components together). See the
-> [0.7.1 to 0.8.0 upgrade guide](https://django-ray.readthedocs.io/en/latest/deployment/upgrading-from-0.7/),
-> the [0.6 to 0.7 upgrade guide](https://django-ray.readthedocs.io/en/latest/deployment/upgrading-from-0.6/),
+> and artifacts, apply migrations through `0030_ray_target_pool_and_attempt_provenance`, and
+> replace all components together). See the
+> [0.8.0 to 0.9.0 upgrade guide](https://django-ray.readthedocs.io/en/latest/deployment/upgrading-from-0.8/),
+> the [0.7.1 to 0.8.0 upgrade guide](https://django-ray.readthedocs.io/en/latest/deployment/upgrading-from-0.7/),
 > and the [changelog](https://django-ray.readthedocs.io/en/latest/changelog/).
 
 ## Installation

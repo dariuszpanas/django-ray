@@ -36,20 +36,21 @@ not a promise that a particular upstream release will contain the fix. Ray 2.60'
 [completed-chunk replay fix](https://github.com/ray-project/ray/pull/66476) repairs a
 different reconnect path and does not establish a startup repair.
 
-### Ray 2.60.1 baseline for 0.8.0
+### Ray 2.60.1 baseline for 0.9.0
 
-The django-ray 0.8.0 baseline requires Ray 2.60.1 or a newer compatible
+The django-ray 0.9.0 baseline requires Ray 2.60.1 or a newer compatible
 release. The contributor lock, deployment images, Ray Data recipe, and CI minimum
-move together to 2.60.1. Released django-ray 0.7.x retains its 2.58.0
-minimum. This source update is not a release or a claim that upgrade qualification
-has passed.
+move together to 2.60.1. Released django-ray 0.8.0 retains its 2.60.0 minimum,
+and released 0.7.x retains its 2.58.0 minimum.
 
-Follow the [0.7.1 to 0.8.0 candidate upgrade guide](deployment/upgrading-from-0.7.md)
-for the stopped-writer sequence, migration `0029_lease_engine_and_hot_indexes`
+Follow the [0.8.0 to 0.9.0 upgrade guide](deployment/upgrading-from-0.8.md)
+for the stopped-writer sequence, migrations `0029_lease_engine_and_hot_indexes`
 (DB-clock `lease_expires_at`, `lease_policy_revision`, widened `queue_name`, and
-partial hot-path/purge indexes), and rollback decisions. Managers, node images, and
-RuntimeEnv dependencies must move together. Selected Ray 2.60 PR qualification does
-not replace the final versioned candidate's complete applicable release evidence.
+partial hot-path/purge indexes) and `0030_ray_target_pool_and_attempt_provenance`
+(nullable multi-cluster target-pool intent and `TaskAttempt` provenance), and
+rollback decisions. Managers, node images, and RuntimeEnv dependencies must move
+together. Selected Ray 2.60 PR qualification does not replace the final versioned
+candidate's complete applicable release evidence.
 
 The [Ray 2.60.1 release](https://github.com/ray-project/ray/releases/tag/ray-2.60.1)
 was reviewed on November 29, 2026 (building on the
@@ -106,7 +107,7 @@ The [Ray 2.59.0 release](https://github.com/ray-project/ray/releases/tag/ray-2.5
 was reviewed on October 10, 2026, while django-ray's reproducible lock, minimum
 version, and deployment baseline remained 2.58.0. That historical review allowed
 the latest-dependency lane to exercise 2.59 without advancing the baseline; the
-0.8.0 baseline above supersedes that minimum-version decision.
+0.8.0 (Ray 2.60.0) and 0.9.0 (Ray 2.60.1) baselines supersede that minimum-version decision.
 
 - New local clusters enable token authentication. Token-file persistence and
   inherited process environment affect repeated `ray.init()` and child startup;
@@ -158,7 +159,7 @@ Beta users that imported those private modules must move to the canonical packag
 |---|---|
 | Python | 3.12, 3.13, 3.14 |
 | Django | 6.0.8 or newer compatible release |
-| Ray | 2.60.1 or newer compatible release (0.8.0 baseline) |
+| Ray | 2.60.1 or newer compatible release (0.9.0 baseline) |
 | Production operating system | Linux |
 
 Python 3.12 is the floor because Django 6.0 requires Python 3.12+, not because Ray does.
@@ -198,7 +199,8 @@ Compiled Graph retains its separate exact-tuple capability policy.
 Django 6.0.8 is the django-ray security floor. Django 6.0.0 through 6.0.7 are not
 supported; newer compatible releases are exercised by the latest-dependency lane.
 
-Ray 2.60.1 is the security and runtime baseline for django-ray 0.8.0.
+Ray 2.60.1 is the security and runtime baseline for django-ray 0.9.0 (released
+0.8.0 used 2.60.0).
 The released 0.7.x baseline was 2.58.0, unchanged from 0.5.0 and 0.6.0. Ray 2.57 added
 [Dashboard log-path validation](https://github.com/ray-project/ray/pull/64701),
 which is absent from 2.56.0 and 2.56.1. Ray 2.58 additionally fixes
@@ -299,7 +301,7 @@ scope prerelease permission to only the required OpenTelemetry packages using uv
 ```toml
 [project]
 dependencies = [
-    "django-ray>=0.8.0",
+    "django-ray>=0.9.0",
     "opentelemetry-exporter-prometheus==0.66b1",
     "opentelemetry-semantic-conventions==0.66b1",
 ]

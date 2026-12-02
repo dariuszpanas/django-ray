@@ -1,10 +1,18 @@
 # Upgrade from 0.7.1 to 0.8.0
 
-This guide prepares the coordinated **0.7.1 → 0.8.0 Beta** upgrade. The candidate
-raises the Ray minimum from 2.58.0 to 2.60.1 and changes worker, workflow and
-cleanup behavior. Preparing these instructions does not publish the release or
-accept its final qualification. Keep the frozen source, installed artifacts and
-deployed receipts together under the [release procedure](../contributing.md#releasing).
+!!! note "Upgrading to 0.9.0"
+
+    This page records the released **0.7.1 → 0.8.0 Beta** boundary (Ray `2.60.0`
+    and migration leaf `0028_worker_lease_policy`). If you are upgrading directly
+    to **0.9.0**, also follow the [0.8.0 to 0.9.0 upgrade guide](upgrading-from-0.8.md)
+    for Ray `2.60.1`, migrations `0029_lease_engine_and_hot_indexes` and
+    `0030_ray_target_pool_and_attempt_provenance`, and default runner/allowlist
+    changes.
+
+This guide records the coordinated **0.7.1 → 0.8.0 Beta** upgrade. Release `0.8.0`
+raised the Ray minimum from `2.58.0` to `2.60.0` and updated worker, workflow and
+cleanup behavior. Keep the frozen source, installed artifacts and deployed
+receipts together under the [release procedure](../contributing.md#releasing).
 
 Deployments upgrading from an older release must also follow the relevant
 [0.6 to 0.7](upgrading-from-0.6.md) and earlier guides. Their request-reference,
@@ -15,38 +23,25 @@ lease-policy, encryption-key and cleanup boundaries still apply.
 Use Linux with Python 3.12, 3.13 or 3.14. Rebuild application images, task-manager
 environments, RuntimeEnv archives and generic Ray node images from one reviewed
 dependency set. Update managers, Ray head and Ray workers together to the matching
-Ray/Python tuple; do not connect a released 2.58 manager to a candidate 2.60 cluster.
-The supported package floor is Ray 2.60.1, while the repository's reproducible
-qualification and deployment pins select that exact version. A newer resolver
-result needs its own compatibility checks. Python 3.15 remains preparation-only.
+Ray/Python tuple; do not connect a released 2.58 manager to a 2.60 cluster.
+Release `0.8.0` required Ray `2.60.0` (superseded by `2.60.1` in `0.9.0`).
+Python 3.15 remains preparation-only.
 
 Explicit-address clients and joining workers need the cluster's matching token
 and `RAY_AUTH_MODE=token` when using token authentication. The shipped Kubernetes
 profile supplies both. Verify authorized and denied Core/Client/Jobs control
 paths after replacing Ray, and preserve credentials separately from public
-qualification evidence. See the [Ray 2.60 review](../compatibility.md#ray-2601-baseline-for-080).
+qualification evidence. See the [Ray 2.60.1 review](../compatibility.md#ray-2601-baseline-for-090).
 
-This upgrade includes migration **`0029_lease_engine_and_hot_indexes`** after
-`0028_worker_lease_policy`. Apply it during the stopped-writer window before starting
-upgraded workers. Migration `0029_lease_engine_and_hot_indexes`:
-
-- adds database-clock `lease_expires_at` (intentionally unindexed to preserve PostgreSQL
-  HOT heartbeat updates) and `lease_policy_revision` columns to `TaskWorkerLease`, and
-  backfills existing leases from the active `TaskWorkerLeasePolicy`;
-- widens `TaskWorkerLease.queue_name` to `1024` characters for multi-queue workers;
-- replaces superseded full-table indexes (`ray_task_heartbeat_idx`, legacy claim/expiry
-  indexes, and redundant reverse indexes on dormant target-revision tables) with partial
-  hot-path indexes on `RayTaskExecution` (`QUEUED`, `RUNNING`/`CANCELLING`,
-  `queue_deadline_at`, terminal `finished_at`, and `result_reference`) and `TaskAttempt`
-  (`state` and `result_reference`); and
-- captures and restores SQLite triggers around `TaskWorkerLease` table rebuild DDL in
-  both forward and reverse directions.
-
-Retain `0028_worker_lease_policy`'s shared lease authority and normal migration
-verification. This migration does not qualify mixed-version execution or prove that old
-code can safely write candidate state. Current execution protocol 1, rq2 request
-references, and schema-v3 workflow history retain their separate compatibility contracts.
-Dormant target tables do not activate target routing.
+Release `0.8.0` introduced no django-ray database migration after
+`0028_worker_lease_policy` (migrations `0029_lease_engine_and_hot_indexes` and
+`0030_ray_target_pool_and_attempt_provenance` ship in `0.9.0`; see
+[Upgrade from 0.8.0 to 0.9.0](upgrading-from-0.8.md)). Retain
+`0028_worker_lease_policy`'s shared lease authority and normal migration
+verification. Unchanged migration files do not qualify mixed-version execution or
+prove that old code can safely write new state. Current execution protocol 1, rq2
+request references, and schema-v3 workflow history retain their separate
+compatibility contracts. Dormant target tables do not activate target routing.
 
 For deployments using the sample manifests:
 
@@ -87,10 +82,10 @@ Do not treat an incomplete scan or exit status 2 as deletion authority. See
    every referenced input, request, result, workflow and RuntimeEnv artifact.
    Retain encryption keys separately and verify an independent restore with the
    released reader. Preserve the original backup before testing candidate writes.
-3. Keep all writers stopped while installing the candidate package and replacing
-   the compatible Ray/Python tuple. Rebuild immutable RuntimeEnv artifacts,
-   inspect the migration plan (`python manage.py migrate --plan django_ray`), and
-   apply `0029_lease_engine_and_hot_indexes` (`python manage.py migrate django_ray`).
+3. Keep all writers stopped while installing `0.8.0` and replacing
+   the compatible Ray `2.60.0`/Python tuple. Rebuild immutable RuntimeEnv artifacts
+   and inspect the normal migration plan (`python manage.py migrate --plan django_ray`);
+   `0.8.0` has no new django-ray migration after `0028_worker_lease_policy`.
    Verify one common lease policy and matching `WORKER_LEASE_SECONDS` across every
    process sharing the lease table.
 4. Start only the candidate managers. Verify historical tasks, attempts, results
@@ -111,28 +106,25 @@ a durable `CANCELLED` row do not prove that an external effect stopped.
 
 ## Rollback decisions
 
-Migration `0029_lease_engine_and_hot_indexes` is reversible during a stopped-writer
-maintenance window (`python manage.py migrate django_ray 0028_worker_lease_policy`),
-which drops the additive lease-engine columns and partial indexes while restoring
-SQLite triggers and previous indexes. Schema reversibility does **not** establish a
-general code-only downgrade guarantee once candidate writes, cleanup tombstones, or
-artifact deletions have occurred. Rehearse both forward application and reversal on a
-staging copy before upgrading, and keep old producers, managers, and purgers stopped
-until the selected recovery path has been verified and the matching Ray/Python
-environment is restored.
+No new migration in `0.8.0` means no django-ray schema reversal is required for
+the `0.7.1 → 0.8.0` boundary itself. It does **not** establish a general
+code-only downgrade guarantee once `0.8.0` writes, cleanup tombstones, or
+artifact deletions have occurred. Keep old producers, managers, and purgers
+stopped until the selected recovery path has been verified and the matching
+Ray/Python environment is restored.
 
 | Observation | Decision boundary |
 |---|---|
-| Candidate has not accepted new writes | Start from the independently verified 0.7.1 database/artifact backup, retained keys and original application/Ray environment. Verify the restored state before reopening producers. |
-| Candidate has written tasks, results, workflow history or cleanup tombstones | Preserve that state first. Restoring the pre-upgrade backup loses those writes; reconcile them and external effects before choosing restoration. |
-| Released code reads selected candidate-written history | Read-only success proves those records and artifacts only. It does not authorize released managers, request execution or cleanup against candidate-written state. |
-| Considering a code-only downgrade | Rehearse forward and reverse `0029_lease_engine_and_hot_indexes` migration steps and verify every retained format and writer operation before downgrading. Until verified, use the stopped-writer backup-restore procedure. |
+| `0.8.0` has not accepted new writes | Start from the independently verified 0.7.1 database/artifact backup, retained keys and original application/Ray environment. Verify the restored state before reopening producers. |
+| `0.8.0` has written tasks, results, workflow history or cleanup tombstones | Preserve that state first. Restoring the pre-upgrade backup loses those writes; reconcile them and external effects before choosing restoration. |
+| Released code reads selected `0.8.0`-written history | Read-only success proves those records and artifacts only. It does not authorize released managers, request execution or cleanup against upgraded state. |
+| Considering a code-only downgrade | Rehearse every retained format and writer operation before downgrading. Until verified, use the stopped-writer backup-restore procedure; unchanged migration files alone are insufficient. |
 | Cleanup removed an artifact or a retained encryption key is missing | Database restoration cannot recreate the bytes or key. Restore and verify the matching artifact/key backup or keep the missing-data outcome visible. |
 | A task may already have performed an external effect | Neither package rollback nor database restoration authorizes replay. Reconcile the effect before any explicit retry. |
 | Custom persistent monitoring data changed | Follow the monitoring component's compatible backup/restore procedure separately; replacing an image tag does not reverse a data-format change. |
 
 The native upgrade recipes test released-reader access to selected restored and
-candidate-written task, result and workflow history. Their final PostgreSQL
+upgraded task, result and workflow history. Their final PostgreSQL
 read-only phase explicitly expects a refusal when the released workflow reader
 requests row locks; it does not claim successful graph access in that phase.
 Other restored graph reads and stored-row preservation have separate assertions.
@@ -140,18 +132,19 @@ These bounded read checks are distinct from restarting old writers.
 
 ## Upgrade verification checklist
 
-Before cutting production traffic over to 0.8.0:
+Before cutting production traffic over to 0.8.0 (for `0.9.0`, use the
+[0.8.0 to 0.9.0 checklist](upgrading-from-0.8.md#upgrade-verification-checklist)):
 
 1. **Package and environment alignment**: Verify Python 3.12–3.14, Django 6.0.8+, and
-   Ray 2.60.1+ match across web processes, task managers, Ray head, Ray workers, and
+   Ray 2.60.0+ match across web processes, task managers, Ray head, Ray workers, and
    rebuilt RuntimeEnv archives.
-2. **Migration and rollback rehearsal**: Rehearse `python manage.py migrate django_ray`
-   through `0029_lease_engine_and_hot_indexes` (and its reverse to `0028_worker_lease_policy`)
-   against a restored copy of your 0.7.1 database, verifying lease-policy agreement,
-   historical task/result/workflow reads, and encrypted RuntimeEnv recovery.
+2. **Migration and backup rehearsal**: Verify `python manage.py migrate --plan django_ray`
+   confirms migration leaf `0028_worker_lease_policy` against a restored copy of your
+   0.7.1 database, along with lease-policy agreement, historical task/result/workflow
+   reads, and encrypted RuntimeEnv recovery.
 3. **Runtime and operations checks**: Exercise Core and Jobs task execution, cancellation,
-   `django_ray_worker --drain`, `django_ray_doctor`, `django_ray_worker_ready`, protected
-   APIs/Admin views, and monitoring dashboards after upgrading.
+   `django_ray_doctor`, `django_ray_worker_ready`, protected APIs/Admin views, and
+   monitoring dashboards after upgrading.
 4. **Known platform boundaries**: Prefer direct Ray Core/GCS or explicit HTTP(S) Ray Jobs
    when avoiding the upstream [Ray Client startup limitation](../compatibility.md#ray-client-startup-limitation).
    Python 3.15 and native Compiled Graph remain outside supported production execution.

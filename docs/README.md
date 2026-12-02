@@ -46,7 +46,8 @@ redacted terminal workflow DAG graphs and an in-Admin Node Inspector:
 - [Operator Runbook](runbook.md) - Incident playbooks, queries, retention purge, and safe manual recovery
 - [Observability](observability.md) - Versioned services, Prometheus metrics, OpenTelemetry `[otel]`, logging, and live admin updates
 - [Performance](performance.md) - Choosing task boundaries, batching, polling, and RuntimeEnv strategy
-- [Upgrade from 0.7.1 to 0.8.0](deployment/upgrading-from-0.7.md) - Coordinated Beta upgrade and rollback boundaries
+- [Upgrade from 0.8.0 to 0.9.0](deployment/upgrading-from-0.8.md) - Coordinated Beta upgrade, migrations `0029`/`0030`, and rollback boundaries
+- [Upgrade from 0.7.1 to 0.8.0](deployment/upgrading-from-0.7.md) - Historical 0.8.0 upgrade boundary
 
 ## Migration & Ecosystem
 

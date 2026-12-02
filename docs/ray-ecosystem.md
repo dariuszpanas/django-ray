@@ -1,6 +1,6 @@
 # Ray ecosystem support
 
-The django-ray 0.8.0 baseline requires `ray[default]>=2.60.1`, retaining
+The django-ray 0.9.0 baseline requires `ray[default]>=2.60.1`, retaining
 the existing ecosystem boundaries. That base dependency supports
 django-ray's Ray Core, Ray Client, Ray Jobs, Dashboard, and State API paths. It does
 not turn every optional Ray library into a tested django-ray integration.
@@ -23,7 +23,7 @@ The package minimum, contributor lock, deployment images, and Data recipe advanc
 together to Ray 2.60.1. Keep task managers, Job drivers, head, and workers on matching
 Ray/Python versions and follow the coordinated Beta upgrade procedure. This baseline
 update does not certify the new tuple; current-source Linux and deployed qualification
-must pass before release acceptance. See the [Ray 2.60 review](compatibility.md#ray-2601-baseline-for-080).
+must pass before release acceptance. See the [Ray 2.60.1 review](compatibility.md#ray-2601-baseline-for-090).
 
 Ray 2.60 adds RuntimeEnv delivery forms and repairs Core object/lineage handling,
 runtime-env-agent cleanup, and Client reconnect chunk replay. Its Data defaults change
