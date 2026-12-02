@@ -41,7 +41,9 @@ def _sqlite_trigger_names(table_name: str) -> set[str]:
 
 
 def test_migration_0029_backfills_leases_indexes_and_preserves_triggers() -> None:
-    MigrationExecutor(connection).migrate(_BEFORE)
+    executor = MigrationExecutor(connection)
+    latest = executor.loader.graph.leaf_nodes("django_ray")
+    executor.migrate(_BEFORE)
     try:
         before_apps = MigrationExecutor(connection).loader.project_state(_BEFORE).apps
         policy_model = before_apps.get_model("django_ray", "TaskWorkerLeasePolicy")
@@ -152,4 +154,4 @@ def test_migration_0029_backfills_leases_indexes_and_preserves_triggers() -> Non
             )
         assert lease_model.objects.filter(pk=lease.pk).exists()
     finally:
-        MigrationExecutor(connection).migrate(_AFTER)
+        MigrationExecutor(connection).migrate(latest)

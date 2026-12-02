@@ -16,11 +16,12 @@ pytestmark = [
 
 _OLD = [("django_ray", "0027_workflow_reporting_diagnostics")]
 _NEW = [("django_ray", "0028_worker_lease_policy")]
-_HEAD = [("django_ray", "0029_lease_engine_and_hot_indexes")]
 
 
 def test_lease_policy_migration_preserves_old_rows_and_refuses_active_reverse():
-    MigrationExecutor(connection).migrate(_OLD)
+    executor = MigrationExecutor(connection)
+    latest = executor.loader.graph.leaf_nodes("django_ray")
+    executor.migrate(_OLD)
     try:
         apps = MigrationExecutor(connection).loader.project_state(_OLD).apps
         lease_model = apps.get_model("django_ray", "TaskWorkerLease")
@@ -60,11 +61,13 @@ def test_lease_policy_migration_preserves_old_rows_and_refuses_active_reverse():
         MigrationExecutor(connection).migrate(_OLD)
         assert task_model.objects.filter(pk=task.pk).values().get() == before_task
     finally:
-        MigrationExecutor(connection).migrate(_HEAD)
+        MigrationExecutor(connection).migrate(latest)
 
 
 def test_lease_policy_migration_honors_custom_worker_lease_seconds_when_no_leases_exist(settings):
-    MigrationExecutor(connection).migrate(_OLD)
+    executor = MigrationExecutor(connection)
+    latest = executor.loader.graph.leaf_nodes("django_ray")
+    executor.migrate(_OLD)
     try:
         apps = MigrationExecutor(connection).loader.project_state(_OLD).apps
         lease_model = apps.get_model("django_ray", "TaskWorkerLease")
@@ -78,4 +81,4 @@ def test_lease_policy_migration_honors_custom_worker_lease_seconds_when_no_lease
         policy_model = new_apps.get_model("django_ray", "TaskWorkerLeasePolicy")
         assert policy_model.objects.values_list("lease_seconds", "revision").get() == (120, 1)
     finally:
-        MigrationExecutor(connection).migrate(_HEAD)
+        MigrationExecutor(connection).migrate(latest)
