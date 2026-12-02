@@ -803,7 +803,8 @@ The following describes the retained `0019`/`0020` migration foundation, histori
 0.4-to-0.5 qualification fixtures, and private coordination primitive. It is not the
 current operational upgrade or rollback procedure. For deployed upgrades, follow the
 [coordinated Beta procedure](stability.md#coordinated-beta-upgrades) and the matching
-release upgrade guide ([0.7.1 to 0.8.0](deployment/upgrading-from-0.7.md),
+release upgrade guide ([0.8.0 to 0.9.0](deployment/upgrading-from-0.8.md),
+[0.7.1 to 0.8.0](deployment/upgrading-from-0.7.md),
 [0.6 to 0.7](deployment/upgrading-from-0.6.md), or [0.5 to 0.6](deployment/upgrading-from-0.5.md)).
 
 The package contains a private coordination primitive for a later supported

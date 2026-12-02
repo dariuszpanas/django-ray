@@ -19,8 +19,10 @@ The 0.8.0 release uses Ray 2.60.0 and migration leaf `0028_worker_lease_policy`,
 while the current candidate requires Ray 2.60.1 and migrations through
 `0030_ray_target_pool_and_attempt_provenance`.
 Selecting a baseline does not supply passing evidence or accept a later release.
-The [0.7.1 to 0.8.0 upgrade guide](deployment/upgrading-from-0.7.md) documents
-that released boundary, while the [0.6.0 to 0.7.0 upgrade guide](deployment/upgrading-from-0.6.md),
+The [0.8.0 to 0.9.0 upgrade guide](deployment/upgrading-from-0.8.md) documents
+the coordinated Ray 2.60.1 update, migrations `0029` and `0030`, and rollback
+decision boundaries. The [0.7.1 to 0.8.0 upgrade guide](deployment/upgrading-from-0.7.md),
+[0.6.0 to 0.7.0 upgrade guide](deployment/upgrading-from-0.6.md),
 [0.5.0 to 0.6.0 guide](deployment/upgrading-from-0.5.md), and
 [0.4.0 to 0.5.0 procedure](deployment/upgrading-0.5.md) remain the historical
 guides for their released boundaries.

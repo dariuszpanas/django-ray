@@ -30,6 +30,7 @@ nav = [
     { "Observability" = "observability.md" },
     { "Performance" = "performance.md" },
     { "Upgrade Guides" = [
+      { "Upgrade from 0.8.0" = "deployment/upgrading-from-0.8.md" },
       { "Upgrade from 0.7.1" = "deployment/upgrading-from-0.7.md" },
       { "Upgrade from 0.6" = "deployment/upgrading-from-0.6.md" },
       { "Upgrade from 0.5" = "deployment/upgrading-from-0.5.md" },

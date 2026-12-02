@@ -123,8 +123,8 @@ def _read_pyproject_version(root: Path) -> str:
         return str(tomllib.load(handle)["project"]["version"])
 
 
-def _read_module_version(root: Path) -> str:
-    source = (root / "src" / "django_ray" / "__init__.py").read_text(encoding="utf-8")
+def _read_version_assignment(path: Path, *, label: str) -> str:
+    source = path.read_text(encoding="utf-8")
     tree = ast.parse(source)
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
@@ -133,7 +133,21 @@ def _read_module_version(root: Path) -> str:
             value = ast.literal_eval(node.value)
             if isinstance(value, str):
                 return value
-    raise ValueError("src/django_ray/__init__.py does not define __version__")
+    raise ValueError(f"{label} does not define __version__")
+
+
+def _read_module_version(root: Path) -> str:
+    return _read_version_assignment(
+        root / "src" / "django_ray" / "__init__.py",
+        label="src/django_ray/__init__.py",
+    )
+
+
+def _read_leaf_version(root: Path) -> str:
+    return _read_version_assignment(
+        root / "src" / "django_ray" / "_version.py",
+        label="src/django_ray/_version.py",
+    )
 
 
 def _read_lock_version(root: Path) -> str:
@@ -700,6 +714,7 @@ def _validate_version_sources(root: Path, requested: str) -> str:
         "release ref": requested_version,
         "pyproject.toml": _read_pyproject_version(root),
         "django_ray.__version__": _read_module_version(root),
+        "django_ray._version.__version__": _read_leaf_version(root),
         "uv.lock": _read_lock_version(root),
     }
     if len(set(versions.values())) != 1:
