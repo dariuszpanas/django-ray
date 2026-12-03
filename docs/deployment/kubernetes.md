@@ -860,11 +860,14 @@ For Google Cloud Storage, swap the storage keys to `"INPUT_STORAGE_BACKEND": "gc
   on task-manager pods (never use it as a `livenessProbe`, so transient DB blips do not
   restart live managers).
 - **Graceful shutdown & upgrades**: set `terminationGracePeriodSeconds` comfortably above
-  your shutdown handoff budget. During coordinated maintenance windows, pause external
-  producers and run `django_ray_worker --drain --drain-timeout-seconds 120` while existing
-  workers are still running: `--drain` acts as a passive observer (it does not claim new
-  tasks or block producers) and exits `0` once no `QUEUED`, `RUNNING`, or `CANCELLING`
-  work remains across the deployment for the targeted queues.
+  your shutdown handoff budget. During coordinated maintenance windows on `0.9.0+`
+  deployments, pause external producers and run
+  `django_ray_worker --drain --drain-timeout-seconds 120` while existing workers are still
+  running: `--drain` acts as a passive observer (it does not claim new tasks or block
+  producers) and exits `0` once no `QUEUED`, `RUNNING`, or `CANCELLING` work remains across
+  the deployment for the targeted queues. When upgrading from `0.8.0` or earlier, let the
+  running `0.8.0` workers finish queued and in-flight work before stopping all writers (see
+  the [0.8.0 to 0.9.0 upgrade guide](upgrading-from-0.8.md#coordinated-procedure)).
 - **Scheduled CronJobs**: run bounded retention passes outside active request paths:
   - `python manage.py django_ray_purge_executions --older-than-days 30 --delete --until-empty --format json`
   - `python manage.py django_ray_purge_inputs --retention-days 30 --delete --until-empty --format json`

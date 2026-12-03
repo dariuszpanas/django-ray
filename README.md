@@ -80,9 +80,10 @@ support remains blocked by upstream Ray wheels; use Python 3.12–3.14 for insta
 and execution. See the [Python 3.15 policy](https://django-ray.readthedocs.io/en/latest/compatibility/#python-315-preparation).
 
 > **Upgrading an existing Beta deployment?** Beta releases use a coordinated stopped-writer
-> upgrade (pause producers, drain active queues with `django_ray_worker --drain`, back up database
-> and artifacts, apply migrations through `0030_ray_target_pool_and_attempt_provenance`, and
-> replace all components together). See the
+> upgrade (pause producers, let running workers finish queued and in-flight work—`0.9.0+` adds
+> passive `django_ray_worker --drain` observation, which does not exist in `0.8.0` or earlier—then
+> stop all writers, back up database and artifacts, apply migrations through
+> `0030_ray_target_pool_and_attempt_provenance`, and replace all components together). See the
 > [0.8.0 to 0.9.0 upgrade guide](https://django-ray.readthedocs.io/en/latest/deployment/upgrading-from-0.8/),
 > the [0.7.1 to 0.8.0 upgrade guide](https://django-ray.readthedocs.io/en/latest/deployment/upgrading-from-0.7/),
 > and the [changelog](https://django-ray.readthedocs.io/en/latest/changelog/).
@@ -258,7 +259,7 @@ required checks or cleanup issues. Use
 [`django_ray_replay`](https://django-ray.readthedocs.io/en/latest/reference/cli/#django_ray_replay)
 for read-only local debugging (`--dry-run` / `--pdb`),
 [`django_ray_purge_executions`](https://django-ray.readthedocs.io/en/latest/reference/cli/#django_ray_purge_executions)
-for bounded retention cleanup, and `django_ray_worker --drain` for graceful upgrade draining.
+for bounded retention cleanup, and `django_ray_worker --drain` (`0.9.0+`) for passive queue-quiescence observation during coordinated upgrades.
 
 ## Development Setup
 
@@ -377,7 +378,7 @@ uv run python testproject/manage.py django_ray_worker --queue=default,high-prior
 # All queues configured on django-ray backend aliases
 uv run python testproject/manage.py django_ray_worker --all-queues
 
-# Graceful drain for coordinated upgrades
+# Passive queue-quiescence drain observer (0.9.0+, run while existing workers are active)
 uv run python testproject/manage.py django_ray_worker --queue=default --drain
 ```
 
