@@ -290,3 +290,21 @@ def test_docs_admonitions_use_double_quoted_titles_only() -> None:
                 f"{rel} has malformed admonition header (expected double-quoted title with no "
                 f"unescaped inner double quotes): {line!r}"
             )
+
+
+def test_upgrade_docs_clarify_drain_flag_requires_090_or_newer() -> None:
+    """Prevent upgrade guidance from telling pre-0.9.0 deployments to invoke --drain."""
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    assert "drain active queues with `django_ray_worker --drain`" not in readme
+    assert "does not exist in `0.8.0` or earlier" in readme
+    assert "let running workers finish queued and in-flight work" in readme
+
+    runbook = " ".join((DOCS / "runbook.md").read_text(encoding="utf-8").split())
+    assert "`--drain` was introduced in `0.9.0`" in runbook
+    assert "deployment/upgrading-from-0.8.md#coordinated-procedure" in runbook
+
+    kubernetes = " ".join(
+        (DOCS / "deployment" / "kubernetes.md").read_text(encoding="utf-8").split()
+    )
+    assert "When upgrading from `0.8.0` or earlier" in kubernetes
+    assert "upgrading-from-0.8.md#coordinated-procedure" in kubernetes

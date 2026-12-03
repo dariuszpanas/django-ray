@@ -430,10 +430,10 @@ Retention cleanup:
      --older-than-days 30 --delete --until-empty --format json
    ```
 
-Coordinated upgrade drain:
+Coordinated upgrade drain (`0.9.0+` deployments; when upgrading from `0.8.0` or earlier, pause producers, let the existing `0.8.0` workers finish queued and in-flight work, and follow the [0.8.0 to 0.9.0 upgrade guide](deployment/upgrading-from-0.8.md#coordinated-procedure) because `--drain` was introduced in `0.9.0`):
 
 1. Pause task producers and scheduled purge jobs.
-2. While existing workers are still running (and after pausing external producers), wait for active queues to quiesce with `python manage.py django_ray_worker --queue=<queues> --drain --drain-timeout-seconds=120`. A `--drain` invocation is a passive observer: it does not claim `QUEUED` tasks itself and does not block external producers, instead waiting until no `QUEUED`, `RUNNING`, or `CANCELLING` executions remain across the deployment for the targeted queues before releasing its lease and exiting `0` (or exiting `1` if the timeout expires); stop the existing workers only after `--drain` succeeds.
+2. While existing `0.9.0+` workers are still running (and after pausing external producers), wait for active queues to quiesce with `python manage.py django_ray_worker --queue=<queues> --drain --drain-timeout-seconds=120`. A `--drain` invocation is a passive observer: it does not claim `QUEUED` tasks itself and does not block external producers, instead waiting until no `QUEUED`, `RUNNING`, or `CANCELLING` executions remain across the deployment for the targeted queues before releasing its lease and exiting `0` (or exiting `1` if the timeout expires); stop the existing workers only after `--drain` succeeds.
 3. Verify no active work or leases remain (`python manage.py django_ray_doctor` and `python manage.py django_ray_protocol_status`).
 4. Back up database and external storage artifacts, apply migrations, and start the upgraded cohort together.
 
