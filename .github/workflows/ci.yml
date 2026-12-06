@@ -508,19 +508,31 @@ jobs:
 
       - name: Start a two-node Ray cluster
         run: |
+          RAY_AUTH_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          echo "::add-mask::$RAY_AUTH_TOKEN"
+          export RAY_AUTH_MODE=token
+          export RAY_AUTH_TOKEN
+          {
+            echo "RAY_AUTH_MODE=token"
+            echo "RAY_AUTH_TOKEN=$RAY_AUTH_TOKEN"
+          } >> "$GITHUB_ENV"
           docker network create django-ray-live-cluster
           docker run --detach --name ray-head \
             --network django-ray-live-cluster \
             --shm-size=1g \
+            --env RAY_AUTH_MODE \
+            --env RAY_AUTH_TOKEN \
             --publish 127.0.0.1:10001:10001 \
-            rayproject/ray:2.60.1-py312 \
+            rayproject/ray:2.61.0-py312 \
             bash -lc 'ray start --head --port=6379 \
               --ray-client-server-port=10001 --num-cpus=0 \
               --disable-usage-stats --block'
           docker run --detach --name ray-worker \
             --network django-ray-live-cluster \
             --shm-size=1g \
-            rayproject/ray:2.60.1-py312 \
+            --env RAY_AUTH_MODE \
+            --env RAY_AUTH_TOKEN \
+            rayproject/ray:2.61.0-py312 \
             bash -lc 'ray start --address=ray-head:6379 --num-cpus=1 \
               --disable-usage-stats --block'
 
@@ -727,6 +739,7 @@ jobs:
             --secret-env DATABASE_PASSWORD \
             --secret-env POSTGRES_PASSWORD \
             --secret-env GITHUB_TOKEN \
+            --secret-env RAY_AUTH_TOKEN \
             --secret-env RAY_JOB_HEADERS \
             --secret-env AWS_ACCESS_KEY_ID \
             --secret-env AWS_SECRET_ACCESS_KEY \
@@ -1019,7 +1032,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      RAY_DATA_VERSION: "2.60.1"
+      RAY_DATA_VERSION: "2.61.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -160,7 +160,7 @@ Its existence or resource-free unit tests do not establish a passing live generi
 
 `core.yaml` is a native public Chainsaw Test. Its ordered steps start disposable PostgreSQL 17,
 prepare the sample web application and locked recovery archives, and start one current core task
-manager with stock Ray 2.60.1 head/worker nodes running under `RAY_AUTH_MODE=token` with a fresh
+manager with stock Ray 2.61.0 head/worker nodes running under `RAY_AUTH_MODE=token` with a fresh
 per-run `RAY_AUTH_TOKEN` supplied via `application-credentials`. Two serial Jobs require authenticated API execution,
 exact durable task/attempt/current-manager ownership, authenticated encrypted RuntimeEnv snapshots
 and the remote decrypted canary. Between them Chainsaw foreground-deletes and recreates RayCluster.

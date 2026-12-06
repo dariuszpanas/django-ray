@@ -793,7 +793,7 @@ class TestPublicRayJobRunnerPreSubmitFailover:
         closed = []
 
         class _CachedFakeClient:
-            _client_ray_version = "2.60.1"
+            _client_ray_version = "2.61.0"
 
             def __init__(self) -> None:
                 self._session = SimpleNamespace(close=lambda: closed.append(True))

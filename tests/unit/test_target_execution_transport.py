@@ -88,7 +88,7 @@ def _install_current_target(
     caller = probe_module._RuntimeObservation(
         node_id=_NODE_ID,
         session_name=request.target_expectation.cluster_session,
-        ray_version="2.60.1",
+        ray_version="2.61.0",
         python_implementation=runtime.python_implementation,
         python_version=(
             runtime.python_major,
@@ -104,7 +104,7 @@ def _install_current_target(
         ),
     )
     monkeypatch.setattr(ray, "is_initialized", lambda: True)
-    monkeypatch.setattr(ray, "__version__", "2.60.1")
+    monkeypatch.setattr(ray, "__version__", "2.61.0")
     monkeypatch.setattr(probe_module, "_current_caller_observation", lambda _ray: caller)
     monkeypatch.setattr(
         probe_module,
@@ -192,7 +192,7 @@ def test_per_invocation_verifier_accepts_fresh_exact_membership(monkeypatch) -> 
     assert observed.observed_proof_digest.startswith("sha256:")
 
 
-@pytest.mark.parametrize("ray_version", ["2.58.0", "2.59.0", "2.60.0", "2.60.2", "2.61.0"])
+@pytest.mark.parametrize("ray_version", ["2.58.0", "2.59.0", "2.60.0", "2.60.1", "2.61.1"])
 def test_per_invocation_verifier_rejects_unqualified_ray_before_observation(
     monkeypatch,
     ray_version: str,

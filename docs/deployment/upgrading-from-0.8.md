@@ -22,11 +22,12 @@ Use Linux with Python 3.12, 3.13 or 3.14. Rebuild application images,
 task-manager environments, RuntimeEnv archives and generic Ray node images from
 one reviewed dependency set. Update managers, Ray head and Ray workers together
 to the matching Ray/Python tuple; do not connect a released `2.60.0` manager to
-a candidate `2.60.1` cluster. The supported package floor is Ray `2.60.1` (with
-locked `brotli==1.2.1` for CVE-2026-111497 and `werkzeug==3.1.9` for
-PYSEC-2026-4312), while the repository's reproducible qualification and
-deployment pins select that exact version. A newer resolver result needs its own
-compatibility checks. Python 3.15 remains preparation-only, and native Compiled
+a candidate `2.60.1+` cluster. The supported package floor remains Ray `2.60.1`
+(with locked `brotli==1.2.1` for CVE-2026-111497 and `werkzeug==3.1.9` for
+PYSEC-2026-4312), while the repository's reproducible lock, deployment images,
+and qualification pins advance to Ray `2.61.0` (see the
+[Ray 2.61.0 review](../compatibility.md#ray-2610-review)). A newer resolver result
+needs its own compatibility checks. Python 3.15 remains preparation-only, and native Compiled
 Graph remains default-off with an empty verified capability set.
 
 Ray `2.60.1` tightens `~/.ray` (`0700`) and `~/.ray/auth_token` (`0600`)

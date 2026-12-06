@@ -289,6 +289,10 @@ def test_every_overlay_keeps_services_private_and_credentials_unrendered(all_ove
                             env["RAY_AUTH_TOKEN"]["valueFrom"]["secretKeyRef"]["name"]
                             == "django-ray-auth"
                         )
+                        if any(
+                            port.get("containerPort") == 8080 for port in container.get("ports", [])
+                        ):
+                            assert env["RAY_AUTH_SKIP_METRICS"]["value"] == "1"
                     else:
                         assert "RAY_AUTH_MODE" not in env
                         assert "RAY_AUTH_TOKEN" not in env

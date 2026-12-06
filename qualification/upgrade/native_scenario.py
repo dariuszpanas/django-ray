@@ -72,7 +72,7 @@ def phase(root, backend, name, target, *, database, artifacts, runner, crash_man
                 "artifacts": str(artifacts),
                 "runner": runner,
                 "expected_ray_version": (
-                    BASELINE_RAY_VERSIONS[BASELINE_VERSION] if released else "2.60.1"
+                    BASELINE_RAY_VERSIONS[BASELINE_VERSION] if released else "2.61.0"
                 ),
                 "crash_manager": crash_manager and name == "candidate-run",
                 "legacy_failure_probe": name == "candidate-legacy-failure",

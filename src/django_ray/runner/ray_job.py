@@ -21,6 +21,7 @@ from django_ray.conf.targets import (
     decode_target_pool,
     format_ray_authentication_error,
     is_ray_authentication_error,
+    isolated_submission_init_headers,
     iter_target_trusted_addresses,
     parse_targets_config,
     resolve_target_http_policy,
@@ -603,11 +604,12 @@ def _address_pinned_job_client(
         SubmissionClient.__init__(
             client,
             address=api_server_url,
-            headers=dict(isolated_headers),
+            headers=isolated_submission_init_headers(isolated_headers),
             verify=effective_verify,
         )
         # Prevent Ray's process-global AuthenticationTokenLoader from injecting
-        # ambient credentials into an explicitly isolated named target client.
+        # ambient credentials or raising AuthenticationError before this
+        # isolated named target replaces client._headers with its own policy.
         client._headers = dict(isolated_headers)
     else:
         SubmissionClient.__init__(client, address=api_server_url)

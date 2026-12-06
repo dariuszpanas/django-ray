@@ -14,7 +14,7 @@ with preserved-data evidence, rather than removed by this documentation change.
 
 ## Ray Client startup limitation
 
-Ray 2.60 does not resolve the intermittent Linux Client startup race tracked in
+Ray 2.60 and 2.61 do not resolve the intermittent Linux Client startup race tracked in
 [Ray #63202](https://github.com/ray-project/ray/issues/63202). Earlier native investigation
 reproduced the matching gRPC assertion with stock Ray Client; different Python
 matrix lanes failed on different runs. This is not evidence of a deterministic
@@ -26,21 +26,91 @@ Client connection and remains subject to the limitation. A passing retry does
 not establish that the race is fixed, and an ambiguous task submission must not
 be replayed merely because connection setup failed.
 
-[Upstream PR #65982](https://github.com/ray-project/ray/pull/65982) remained unmerged
-when reviewed on 2026-11-29; its process-spawn change is absent from the Ray 2.60.1
-tag and has not been adopted or backported here. Further
-investigation and requalification require an available upstream fix; the 0.7.x
+[Upstream PR #65982](https://github.com/ray-project/ray/pull/65982) was closed as stale
+on 2026-12-03, and [Ray #63202](https://github.com/ray-project/ray/issues/63202) was closed
+on 2026-11-19 by merged [upstream PR #67947](https://github.com/ray-project/ray/pull/67947)
+on Ray `master`; however, that process-spawn change missed the Ray 2.61.0 tag (verified in
+`python/ray/_private/services.py`) and has not been adopted or backported here. Further
+investigation and requalification require a released upstream build carrying the fix; the 0.7.x
 releases do not establish a repair. Verify startup and abrupt-parent-death cleanup before
-removing this warning: the proposed patch changes child fate sharing. This is
+removing this warning: the spawn change alters child fate sharing. This is
 not a promise that a particular upstream release will contain the fix. Ray 2.60's
 [completed-chunk replay fix](https://github.com/ray-project/ray/pull/66476) repairs a
 different reconnect path and does not establish a startup repair.
 
+### Ray 2.61.0 review
+
+The [Ray 2.61.0 release](https://github.com/ray-project/ray/releases/tag/ray-2.61.0)
+was reviewed on December 6, 2026. Because Ray 2.61.0 introduces no vendored wheel
+vulnerability fixes beyond 2.60.1 (`aiohttp` remains `3.14.4` and django-ray already
+enforces `multidict>=6.9.1` directly for CVE-2026-104874), **django-ray keeps its
+package lower bound at `ray[default]>=2.60.1`** so existing `2.60.1` clusters do not
+require a forced cluster upgrade. Meanwhile, the repository's contributor lock
+(`uv.lock`), `Dockerfile.ray`, bundled Kubernetes manifests, Ray Data recipe, CI
+`live-cluster` / Data probes, qualification tuples, and dormant exact-version target
+probe advance to `2.61.0` so live suites continuously verify the latest Ray release
+and stock `rayproject/ray` images pick up `multidict 6.9.1`.
+
+Changes relevant to django-ray and operators adopting Ray 2.61.0+:
+
+- **Token authentication on by default for every cluster (`#67523`, `#67258`, `#67457`)**:
+  Unset `RAY_AUTH_MODE` now defaults to `token`, `ray start --head` requires a
+  pre-generated token (`ray get-auth-token --generate`, `RAY_AUTH_TOKEN`, or
+  `RAY_AUTH_TOKEN_PATH`), and `RAY_AUTH_MODE` accepts only `token` or `disabled`
+  (empty or unknown values fail at startup). Clusters started with
+  `RAY_AUTH_MODE=disabled` now reject any request carrying a non-empty
+  `Authorization` (including Basic) or `X-Ray-Authorization` header over HTTP (`401`)
+  and any `authorization` metadata key over gRPC (`UNAUTHENTICATED`, `#67147`,
+  `#67150`), so reverse proxies in front of disabled-mode clusters must strip them.
+- **Fast-fail `AuthenticationError` and updated HTTP 401 text (`#67126`, `#67150`)**:
+  `AuthenticationError` now subclasses `ConnectionError` and fails immediately on
+  connect and `ray://` mid-session reconnects rather than retrying for 20–30 seconds.
+  django-ray checks `is_ray_authentication_error()` before `ConnectionError` in
+  pre-submit target failover, formats both Ray 2.60 (`Authentication required`) and
+  Ray 2.61 (`Token authentication is enabled on this client`) HTTP 401 messages, and
+  isolates named-target `SubmissionClient` initialization from the process-global
+  token loader when no `Authorization` header is configured.
+- **Prometheus metrics authentication (`#67128`, `#67264`)**: Ray's metrics endpoints
+  (`--metrics-export-port`) now return `401` without a token and `403` with a wrong
+  token. The bundled Kubernetes manifests set `RAY_AUTH_SKIP_METRICS=1` on Ray pods
+  exposing port `8080` so execution-authority `RAY_AUTH_TOKEN` stays out of
+  Prometheus (relying on `k8s/base/network-policy.yaml` to restrict port `8080` to
+  `app: prometheus`). Environments without enforcing `NetworkPolicy` that require
+  authenticated metrics scrapes must supply `RAY_AUTH_TOKEN` as a Bearer credential
+  instead.
+- **Existing `~/.ray/auth_token` permissions (`#67776`)**: On load, Ray restricts a
+  user-owned default `~/.ray/auth_token` to `0600` and `~/.ray` to `0700`; explicit
+  `RAY_AUTH_TOKEN_PATH` files and Kubernetes service-account token mounts are
+  untouched.
+- **Ray Data `pyarrow>=23.0.0` and reader defaults (`#68005`, `#67752`, `#67028`)**:
+  `ray[data]` 2.61.0 raises its minimum `pyarrow` from `17.0.0` to `23.0.0` (raising
+  on import with older versions), restricts PIL image decoding to a safe raster
+  allowlist, defers `Chain.fit()` by default (`#66088`–`#66092`), and changes the
+  default shuffle compression from `zstd` to `lz4`.
+- **Container `RuntimeEnv` hardening (`#66975`)**: `container.run_options` items are
+  now passed directly to Podman without a shell and with the raylet's environment;
+  `env_vars["RAY_AUTH_TOKEN_PATH"]` no longer selects which token file is mounted.
+- **Helpful Core fixes**: RuntimeEnv value redaction in errors/agent logs/worker
+  command lines (`#66597`, `#67358`), streaming package downloads (`#67184`), quoted
+  `uv run` arguments (`#68156`), gRPC idle / 30-second server-queue fixes (`#67718`,
+  `#68210`), worker-lease fixes (`#67357`, `#67466`, `#65938`), dead-node / head
+  retry fixes (`#66568`, `#67417`), and a GC guard during core worker startup
+  (`#66514`). Retain existing shutdown, cancellation, and reconnect regression checks
+  rather than inferring that open investigations are closed.
+- **Wheels and KubeRay**: Python 3.10 wheels/images are no longer published
+  (`#67722`; django-ray requires Python `>=3.12`), and CPython 3.15 wheels remain
+  absent. KubeRay 1.7.x and earlier require either `authOptions: {mode: token}`
+  (KubeRay `1.7.0+`) or explicit `RAY_AUTH_MODE`/`RAY_AUTH_TOKEN` container
+  environment variables (as already provided by django-ray's manifests for KubeRay
+  `1.6.2`).
+
 ### Ray 2.60.1 baseline for 0.9.0
 
-The django-ray 0.9.0 baseline requires Ray 2.60.1 or a newer compatible
-release. The contributor lock, deployment images, Ray Data recipe, and CI minimum
-move together to 2.60.1. Released django-ray 0.8.0 retains its 2.60.0 minimum,
+The django-ray 0.9.0 package minimum requires Ray 2.60.1 or a newer compatible
+release (`minimum-direct` CI tests `2.60.1`). The contributor lock, deployment
+images, and Ray Data recipe now advance to `2.61.0` (see
+[Ray 2.61.0 review](#ray-2610-review) above) without forcing existing `2.60.1`
+clusters to upgrade. Released django-ray 0.8.0 retains its 2.60.0 minimum,
 and released 0.7.x retains its 2.58.0 minimum.
 
 Follow the [0.8.0 to 0.9.0 upgrade guide](deployment/upgrading-from-0.8.md)
@@ -168,7 +238,7 @@ Current [Ray releases support a wider Python range](https://pypi.org/project/ray
 ### Python 3.15 preparation
 
 [Python 3.15.0 was released on October 9, 2026](https://www.python.org/downloads/release/python-3150/).
-As reviewed on November 29, [Ray 2.60.1's files](https://pypi.org/project/ray/2.60.1/#files)
+As reviewed on December 6, [Ray 2.61.0's files](https://pypi.org/project/ray/2.61.0/#files)
 still include no CPython 3.15 Core wheel.
 Python 3.15 is therefore a compatibility preparation target, not a supported
 django-ray runtime. The ordinary test, dependency, release, and container matrices

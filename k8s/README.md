@@ -3,12 +3,15 @@
 This directory contains Kustomize manifests for local django-ray evaluation and maintainer
 integration validation.
 
-The 0.9.0 deployment baseline uses Ray 2.60.1 on Python 3.12. Keep the
-task-manager package, Ray head, workers, and Ray Data profile on the same reviewed
-tuple. The manifests set `RAY_AUTH_MODE=token` and supply the same existing Secret
-to participating processes; preserve both when customizing the topology. A version
-bump does not establish a passing deployment or coordinated upgrade. Follow the
-[Ray 2.60.1 review](../docs/compatibility.md#ray-2601-baseline-for-090) and
+The 0.9.0 deployment manifests use Ray 2.61.0 on Python 3.12 while the package
+dependency floor remains `ray[default]>=2.60.1`. Keep the task-manager package,
+Ray head, workers, and Ray Data profile on the same reviewed tuple. The manifests
+set `RAY_AUTH_MODE=token` and supply the same existing Secret to participating
+processes, and set `RAY_AUTH_SKIP_METRICS=1` on Ray pods exposing port `8080` so
+execution-authority `RAY_AUTH_TOKEN` stays out of Prometheus; preserve both when
+customizing the topology. A version bump does not establish a passing deployment
+or coordinated upgrade. Follow the
+[Ray 2.61.0 review](../docs/compatibility.md#ray-2610-review) and
 [qualification trigger matrix](../docs/deployment/local-kuberay-gate.md).
 
 > **Evaluation only:** `k8s/base` and every tracked overlay are not production-ready. All

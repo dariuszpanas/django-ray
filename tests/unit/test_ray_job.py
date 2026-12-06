@@ -2459,6 +2459,7 @@ class TestRayJobRunnerSubmit:
         monkeypatch,
     ) -> None:
         from ray import __version__ as ray_version
+        from ray.dashboard.modules import dashboard_sdk
         from ray.dashboard.modules.dashboard_sdk import SubmissionClient
 
         requests: list[tuple[str, float | None]] = []
@@ -2488,6 +2489,13 @@ class TestRayJobRunnerSubmit:
         monkeypatch.setattr(
             "django_ray.runner.ray_job._resolve_submission_address",
             lambda _address: "http://alias-dashboard:8265",
+        )
+        # Ray 2.61+ enables token auth by default and raises AuthenticationError
+        # when no ambient token exists during SubmissionClient.__init__.
+        monkeypatch.setattr(
+            dashboard_sdk,
+            "get_auth_headers_if_auth_enabled",
+            lambda _headers: {},
         )
         monkeypatch.setattr(SubmissionClient, "_do_request", record_request)
 

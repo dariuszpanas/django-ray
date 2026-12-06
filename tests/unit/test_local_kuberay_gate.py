@@ -1803,10 +1803,10 @@ def test_ray_runtime_image_reference_requires_one_shared_named_ray_image() -> No
     rendered = cast(dict[str, Any], _ray_cluster())
     topology = normalize_ray_topology(rendered)
 
-    assert ray_runtime_image_reference(topology) == "rayproject/ray:2.60.1-py312"
+    assert ray_runtime_image_reference(topology) == "rayproject/ray:2.61.0-py312"
 
     rendered["spec"]["workerGroupSpecs"][0]["template"]["spec"]["containers"][0]["image"] = (
-        "rayproject/ray:2.60.1-py312-drift"
+        "rayproject/ray:2.61.0-py312-drift"
     )
     with pytest.raises(ValueError):
         ray_runtime_image_reference(normalize_ray_topology(rendered))
@@ -1817,9 +1817,9 @@ def test_ray_runtime_image_reference_requires_one_shared_named_ray_image() -> No
     (
         "rayproject/ray:latest",
         "rayproject/ray",
-        " rayproject/ray:2.60.1-py312",
-        "-rayproject/ray:2.60.1-py312",
-        "rayproject/ray:2.60.1-py312-\N{SNOWMAN}",
+        " rayproject/ray:2.61.0-py312",
+        "-rayproject/ray:2.61.0-py312",
+        "rayproject/ray:2.61.0-py312-\N{SNOWMAN}",
         "r" * (gate_module.MAX_RAY_IMAGE_REFERENCE_CHARACTERS + 1) + ":tag",
     ),
 )

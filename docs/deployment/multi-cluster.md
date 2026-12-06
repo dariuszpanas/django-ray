@@ -54,7 +54,12 @@ database**:
 
 ```bash
 # On the standalone headless GPU host (zero inbound cluster ports required;
-# add --metrics-export-port=8080 if exposing a fixed Prometheus metrics port)
+# add --metrics-export-port=8080 if exposing a fixed Prometheus metrics port).
+# Ray 2.61+ enables token authentication on every cluster by default: generate
+# a token first (`ray get-auth-token --generate`) and ensure the local worker
+# reads the same token, or opt out with RAY_AUTH_MODE=disabled on both head and
+# worker.
+ray get-auth-token --generate
 ray start --head --include-dashboard=false
 
 python manage.py django_ray_worker \
@@ -431,7 +436,12 @@ Multi-cluster monitoring separates two metric ownership layers:
    The sample single-cluster manifest in `k8s/base/monitoring.yaml` scrapes one
    `ray-head` and one namespace of `ray-workers` without a cluster label, so its
    Grafana queries (`sum(ray_resources{...})`, `sum(ray_tasks{...})`) sum every
-   scraped Ray node together.
+   scraped Ray node together. On Ray 2.61+, Ray's Prometheus metrics endpoints
+   also require the cluster auth token by default (`401` missing / `403` wrong);
+   either configure Bearer scraping per cluster using its token or set
+   `RAY_AUTH_SKIP_METRICS=1` on Ray nodes when port `8080` is restricted by
+   `NetworkPolicy` or private host isolation (the approach used in `k8s/base/`
+   to keep execution-authority `RAY_AUTH_TOKEN` out of Prometheus).
 
 When scraping multiple Ray clusters into one Prometheus/Grafana stack (via
 direct scrape configs once `--metrics-export-port=8080` is enabled on each

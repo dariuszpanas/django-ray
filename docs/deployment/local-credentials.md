@@ -83,7 +83,12 @@ through the dedicated metrics-only credential. That credential cannot access wor
 or lifecycle routes. Anonymous Grafana access is disabled; the importer authenticates explicitly.
 
 Ray nodes and authorized managers use `RAY_AUTH_MODE=token` with the same random `RAY_AUTH_TOKEN`.
-This token grants cluster control and must be treated as execution authority. Ray tasks still need
+This token grants cluster control and must be treated as execution authority. On Ray 2.61+, Ray pods
+that expose Prometheus metrics on port `8080` also set `RAY_AUTH_SKIP_METRICS=1` so the sample
+`prometheus` Deployment does not receive `RAY_AUTH_TOKEN`; `k8s/base/network-policy.yaml` restricts
+port `8080` ingress to `app: prometheus`. Environments without enforcing `NetworkPolicy` support
+that require authenticated Ray metrics scrapes must mount `RAY_AUTH_TOKEN` into Prometheus instead
+and account for its expanded execution-authority blast radius. Ray tasks still need
 Django/database runtime credentials in this evaluation topology; this split does not provide tenant
 isolation or a production identity architecture. Token authentication does not encrypt transport;
 the local TLS example is a separate transport option.

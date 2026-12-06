@@ -151,7 +151,9 @@ def format_ray_authentication_error(
             raw_message = str(matched)
         except Exception:
             raw_message = ""
-        if raw_message.startswith("Authentication required"):
+        if raw_message.startswith(
+            ("Authentication required", "Token authentication is enabled on this client")
+        ):
             detail = "HTTP 401, authentication required"
         elif raw_message.startswith("Authentication failed"):
             detail = "HTTP 403, authentication rejected"
@@ -161,6 +163,23 @@ def format_ray_authentication_error(
         f"Ray cluster authentication failed{suffix} ({detail}): "
         "verify RAY_AUTH_MODE and cluster auth settings"
     )
+
+
+def isolated_submission_init_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of ``headers`` that skips ambient Ray token lookup on init.
+
+    Ray 2.61+ enables token authentication by default and raises
+    ``AuthenticationError`` from ``get_auth_headers_if_auth_enabled(headers)``
+    when no ambient token exists and ``headers`` has no ``Authorization`` key.
+    Supplying a temporary empty ``Authorization`` header during
+    ``SubmissionClient.__init__`` is thread-safe and prevents ambient lookup;
+    callers must immediately replace ``client._headers`` with the exact
+    isolated header mapping before issuing any HTTP request.
+    """
+    init_headers = dict(headers)
+    if not any(key.lower() == "authorization" for key in init_headers):
+        init_headers["Authorization"] = ""
+    return init_headers
 
 
 @dataclass(frozen=True, slots=True)
@@ -753,6 +772,7 @@ __all__ = [
     "format_ray_authentication_error",
     "get_target_config",
     "is_ray_authentication_error",
+    "isolated_submission_init_headers",
     "iter_target_trusted_addresses",
     "normalize_target_pool",
     "parse_targets_config",

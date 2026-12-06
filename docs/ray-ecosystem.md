@@ -19,11 +19,14 @@ them, using the same Ray version as the cluster.
 
 ## Ray 2.60 changes and limits
 
-The package minimum, contributor lock, deployment images, and Data recipe advance
-together to Ray 2.60.1. Keep task managers, Job drivers, head, and workers on matching
-Ray/Python versions and follow the coordinated Beta upgrade procedure. This baseline
-update does not certify the new tuple; current-source Linux and deployed qualification
-must pass before release acceptance. See the [Ray 2.60.1 review](compatibility.md#ray-2601-baseline-for-090).
+The package minimum remains `ray[default]>=2.60.1`, while the contributor lock,
+deployment images, and Data recipe advance together to Ray 2.61.0 (Ray Data 2.61.0
+raises its `pyarrow` minimum to `>=23.0.0`). Keep task managers, Job drivers, head,
+and workers on matching Ray/Python versions and follow the coordinated Beta upgrade
+procedure. This update does not certify the new tuple; current-source Linux and
+deployed qualification must pass before release acceptance. See the
+[Ray 2.61.0 review](compatibility.md#ray-2610-review) and
+[Ray 2.60.1 baseline](compatibility.md#ray-2601-baseline-for-090).
 
 Ray 2.60 adds RuntimeEnv delivery forms and repairs Core object/lineage handling,
 runtime-env-agent cleanup, and Client reconnect chunk replay. Its Data defaults change
@@ -84,7 +87,7 @@ namespace which happens to import has all dependencies required for real work.
 | **Ray Jobs** | **Install:** `ray[default]`; base import **yes**.<br>**Status:** First-class django-ray execution path. |
 | **Dashboard and State APIs** | **Install:** `ray[default]`; base import **yes**.<br>**Status:** Live diagnostics only. |
 | **Ray Workflows** | **Install:** no supported install; **removed upstream**.<br>**Status:** Unrelated to django-ray workflows. |
-| **Ray Data** | **Install:** the bundled recipe pins `ray[data]==2.60.1`; base does not guarantee a usable path.<br>**Status:** Shipped application-owned Ray Job recipe; the new tuple needs current-source Linux qualification. |
+| **Ray Data** | **Install:** the bundled recipe pins `ray[data]==2.61.0`; base does not guarantee a usable path.<br>**Status:** Shipped application-owned Ray Job recipe; the new tuple needs current-source Linux qualification. |
 | **Ray Train** | **Install:** matching `ray[train]` plus a framework; base does not guarantee a usable path.<br>**Status:** Documented application-owned workload; untested. |
 | **Ray Tune** | **Install:** matching `ray[tune]` plus trainable/search dependencies; base does not guarantee a usable path.<br>**Status:** Documented application-owned workload; untested. |
 | **RLlib** | **Install:** matching `ray[rllib]` plus framework/environment dependencies; base does not guarantee a usable path.<br>**Status:** Documented application-owned workload; untested. |

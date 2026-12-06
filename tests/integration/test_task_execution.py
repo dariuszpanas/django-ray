@@ -531,8 +531,8 @@ class TestRayRemoteExecution:
 
         runtime = RayRuntimeVersion(
             ray_major=2,
-            ray_minor=60,
-            ray_patch=1,
+            ray_minor=61,
+            ray_patch=0,
             python_implementation=platform.python_implementation().strip().lower(),
             python_major=sys.version_info.major,
             python_minor=sys.version_info.minor,
