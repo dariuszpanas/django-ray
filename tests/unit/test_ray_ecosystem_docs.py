@@ -21,7 +21,7 @@ EXPECTED_MATRIX = {
     "Ray Jobs": ("ray[default]", "First-class django-ray execution path"),
     "Dashboard and State APIs": ("ray[default]", "Live diagnostics only"),
     "Ray Workflows": ("removed upstream", "Unrelated to django-ray workflows"),
-    "Ray Data": ("ray[data]==2.60.1", "Shipped application-owned Ray Job recipe"),
+    "Ray Data": ("ray[data]==2.61.0", "Shipped application-owned Ray Job recipe"),
     "Ray Train": ("ray[train]", "application-owned workload; untested"),
     "Ray Tune": ("ray[tune]", "application-owned workload; untested"),
     "RLlib": ("ray[rllib]", "application-owned workload; untested"),

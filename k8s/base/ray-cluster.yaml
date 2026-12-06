@@ -95,6 +95,9 @@ spec:
                 secretKeyRef:
                   name: django-ray-auth
                   key: RAY_AUTH_TOKEN
+            # Keep execution-authority RAY_AUTH_TOKEN out of Prometheus; NetworkPolicy scopes :8080.
+            - name: RAY_AUTH_SKIP_METRICS
+              value: '1'
             - name: DJANGO_API_ENABLED
               value: 'false'
           envFrom:
@@ -311,6 +314,9 @@ spec:
                 secretKeyRef:
                   name: django-ray-auth
                   key: RAY_AUTH_TOKEN
+            # Keep execution-authority RAY_AUTH_TOKEN out of Prometheus; NetworkPolicy scopes :8080.
+            - name: RAY_AUTH_SKIP_METRICS
+              value: '1'
             - name: DJANGO_API_ENABLED
               value: 'false'
           envFrom:

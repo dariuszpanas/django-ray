@@ -879,7 +879,7 @@ def test_ray_data_golden_path_runs_real_optional_dependency_endpoints() -> None:
     assert job["runs-on"] == "ubuntu-latest"
     assert job["timeout-minutes"] == "10"
     assert "strategy" not in job
-    assert job["env"]["RAY_DATA_VERSION"] == "2.60.1"
+    assert job["env"]["RAY_DATA_VERSION"] == "2.61.0"
 
     by_name = {
         step["name"]: step
@@ -1244,6 +1244,7 @@ def test_live_cluster_scenarios_are_process_isolated_bounded_and_visible() -> No
         "DATABASE_PASSWORD",
         "POSTGRES_PASSWORD",
         "GITHUB_TOKEN",
+        "RAY_AUTH_TOKEN",
         "RAY_JOB_HEADERS",
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
@@ -1253,7 +1254,17 @@ def test_live_cluster_scenarios_are_process_isolated_bounded_and_visible() -> No
     for secret_env_name in secret_env_names:
         assert f"--secret-env {secret_env_name}" in diagnostics
     start_cluster = indexed_steps["Start a two-node Ray cluster"][1]["run"]
-    assert re.search(r"(?<!\S)(?:-e|--env)(?:[=\s]|$)", start_cluster) is None
+    assert 'echo "::add-mask::$RAY_AUTH_TOKEN"' in start_cluster
+    assert re.search(r"(?<!\S)-e(?:[=\s]|$)", start_cluster) is None
+    assert re.search(r"(?<!\S)--env=", start_cluster) is None
+    passed_env_vars = re.findall(r"(?<!\S)--env\s+([A-Z0-9_]+)(?=\s|$)", start_cluster)
+    assert passed_env_vars == [
+        "RAY_AUTH_MODE",
+        "RAY_AUTH_TOKEN",
+        "RAY_AUTH_MODE",
+        "RAY_AUTH_TOKEN",
+    ]
+    assert len(re.findall(r"(?<!\S)--env(?:\s|$)", start_cluster)) == len(passed_env_vars)
     assert "--env-file" not in start_cluster
     assert logs_step["if"] == "always()"
     assert "docker logs ray-head || true" in logs_step["run"]

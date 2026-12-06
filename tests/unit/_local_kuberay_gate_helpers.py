@@ -298,7 +298,7 @@ def _ray_cluster(
     metadata: dict[str, object] = {"name": RAY_CLUSTER_NAME, "namespace": namespace}
     if uid is not None:
         metadata["uid"] = uid
-    head_containers = [{"name": "ray-head", "image": "rayproject/ray:2.60.1-py312"}]
+    head_containers = [{"name": "ray-head", "image": "rayproject/ray:2.61.0-py312"}]
     if head_sidecar:
         head_containers.append({"name": "dashboard-importer", "image": "python:3.12-slim"})
     return {
@@ -306,7 +306,7 @@ def _ray_cluster(
         "kind": "RayCluster",
         "metadata": metadata,
         "spec": {
-            "rayVersion": "2.60.1",
+            "rayVersion": "2.61.0",
             "enableInTreeAutoscaling": False,
             "headGroupSpec": {
                 "serviceType": "ClusterIP",
@@ -325,7 +325,7 @@ def _ray_cluster(
                             "containers": [
                                 {
                                     "name": "ray-worker",
-                                    "image": "rayproject/ray:2.60.1-py312",
+                                    "image": "rayproject/ray:2.61.0-py312",
                                 }
                             ]
                         }
@@ -456,7 +456,7 @@ def _ray_pod(
     component: str,
     uid: str,
     *,
-    image: str = "rayproject/ray:2.60.1-py312",
+    image: str = "rayproject/ray:2.61.0-py312",
     head_sidecar: bool = False,
 ) -> dict[str, object]:
     container_name = "ray-head" if component == "head" else "ray-worker"

@@ -489,7 +489,7 @@ def _read_active_ray_auth_token() -> str:
             prefix, _, token = value.partition(" ")
             if prefix.lower() == "bearer" and token.strip():
                 return token.strip()
-    raise RuntimeError("Local Ray 2.60.1 runtime did not expose an active auth token")
+    raise RuntimeError("Local Ray runtime did not expose an active auth token")
 
 
 @pytest.mark.real_ray
@@ -514,7 +514,7 @@ def test_token_authenticated_ray_cluster_task_rotation_and_non_burning_worker(
             dashboard_url = _resolve_local_dashboard_address(ray)
             _wait_for_jobs_api(dashboard_url)
 
-            # 1. Confirm Ray 2.60.1 local token authentication is actually enforced.
+            # 1. Confirm Ray local token authentication is actually enforced.
             unauth_resp = requests.get(f"{dashboard_url}/api/version", timeout=5.0)
             assert unauth_resp.status_code == 401
             cluster_token = _read_active_ray_auth_token()

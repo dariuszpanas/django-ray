@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Keep the package minimum at `ray[default]>=2.60.1` while advancing the
+  contributor lock (`uv.lock`), `Dockerfile.ray`, Kustomize overlays, CI
+  `live-cluster` / Ray Data probes, qualification harnesses, and dormant
+  exact-version target probe adapter to Ray `2.61.0` (with `pyarrow>=23.0.0`
+  for `ray[data]` and `multidict 6.9.1` in stock `rayproject/ray` images).
+  See the [Ray 2.61.0 review](compatibility.md#ray-2610-review).
+- Set `RAY_AUTH_SKIP_METRICS=1` on metrics-exposing Ray pods in
+  `k8s/base/ray-cluster.yaml` and `k8s/overlays/kuberay-kind/ray-cluster-kuberay.yaml`
+  so Ray 2.61's default metrics authentication does not require distributing
+  execution-authority `RAY_AUTH_TOKEN` to Prometheus (`NetworkPolicy` scopes
+  port `8080` to `app: prometheus`), and generate a per-run token for the CI
+  `live-cluster` workflow job.
+
+### Fixed
+
+- Preserve isolated named-target `JobSubmissionClient` and `StateApiClient`
+  initialization under Ray 2.61+ default token auth when a target configures
+  no `Authorization` header (for example, empty `HEADERS={}` against a
+  `RAY_AUTH_MODE=disabled` cluster or `X-Ray-Authorization`) and no ambient
+  token exists (`isolated_submission_init_headers()`).
+- Classify Ray 2.61's updated HTTP 401 `AuthenticationError` wording
+  (`Token authentication is enabled on this client...`) alongside Ray 2.60's
+  `Authentication required` prefix in `format_ray_authentication_error()`.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added

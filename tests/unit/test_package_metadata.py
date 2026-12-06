@@ -460,5 +460,5 @@ def test_ray_security_floor_is_consistent_across_public_install_paths() -> None:
 
     assert "Ray 2.60.1+" in readme
     assert "Ray 2.53.0+" not in readme
-    assert "ARG RAY_VERSION=2.60.1" in ray_dockerfile
+    assert "ARG RAY_VERSION=2.61.0" in ray_dockerfile
     assert "ARG RAY_VERSION=2.53.0" not in ray_dockerfile

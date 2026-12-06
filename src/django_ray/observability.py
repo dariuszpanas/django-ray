@@ -18,6 +18,7 @@ from django_ray.conf.targets import (
     TargetHttpPolicyAmbiguityError,
     canonical_target_address,
     get_target_config,
+    isolated_submission_init_headers,
     parse_targets_config,
     resolve_target_http_policy,
 )
@@ -691,7 +692,7 @@ def _address_pinned_state_client(
             client,
             address=endpoint,
             create_cluster_if_needed=False,
-            headers=dict(effective_headers),
+            headers=isolated_submission_init_headers(effective_headers),
             cookies=None,
             verify=http_policy.tls_verify,
         )

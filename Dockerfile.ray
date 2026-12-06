@@ -3,7 +3,7 @@
 #
 # Build: docker build -f Dockerfile.ray -t django-ray-worker:latest .
 
-ARG RAY_VERSION=2.60.1
+ARG RAY_VERSION=2.61.0
 ARG PYTHON_VERSION=py312
 
 FROM rayproject/ray:${RAY_VERSION}-${PYTHON_VERSION}

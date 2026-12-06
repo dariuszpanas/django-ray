@@ -270,7 +270,16 @@ class TestAuthErrorClassificationAndFormatting:
         raw_403 = _ray_auth_error(403)
         assert redact_text(str(raw_403)) == "[REDACTED]"
 
+        from ray.exceptions import AuthenticationError
+
         diag_401 = format_ray_authentication_error(_ray_auth_error(401))
+        diag_401_v261 = format_ray_authentication_error(
+            AuthenticationError(
+                "Token authentication is enabled on this client, but it has no token "
+                "or the cluster has token authentication disabled. To connect to a "
+                "cluster with token authentication, run `ray get-auth-token`."
+            )
+        )
         diag_403 = format_ray_authentication_error(raw_403, target_key="eu-west")
         diag_http_401 = format_ray_authentication_error(_http_error(401, "secret-token-xyz"))
         diag_http_403 = format_ray_authentication_error(_http_error(403, "secret-token-xyz"))
@@ -280,15 +289,95 @@ class TestAuthErrorClassificationAndFormatting:
         )
 
         assert "HTTP 401" in diag_401
+        assert "HTTP 401" in diag_401_v261
         assert "HTTP 403" in diag_403 and "'eu-west'" in diag_403
         assert "HTTP 401" in diag_http_401 and "secret-token-xyz" not in diag_http_401
         assert "HTTP 403" in diag_http_403 and "secret-token-xyz" not in diag_http_403
         assert "secret123" not in diag_generic
         assert diag_file == "Ray target auth file could not be read for target 'eu-west'"
 
-        for diag in (diag_401, diag_403, diag_http_401, diag_http_403, diag_generic, diag_file):
+        for diag in (
+            diag_401,
+            diag_401_v261,
+            diag_403,
+            diag_http_401,
+            diag_http_403,
+            diag_generic,
+            diag_file,
+        ):
             assert redact_text(diag) == diag
             assert render_console_diagnostic(diag) == diag
+
+    def test_isolated_clients_skip_ambient_token_raise_without_authorization_header(
+        self,
+        settings: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from ray.dashboard.modules import dashboard_sdk
+        from ray.dashboard.modules.dashboard_sdk import SubmissionClient
+        from ray.exceptions import AuthenticationError
+
+        def _strict_261_auth_headers(user_headers: dict[str, str]) -> dict[str, str]:
+            if any(key.lower() == "authorization" for key in user_headers):
+                return {}
+            raise AuthenticationError(
+                "Token authentication is enabled on this client, but it has no token "
+                "or the cluster has token authentication disabled."
+            )
+
+        settings.DJANGO_RAY = {
+            **getattr(settings, "DJANGO_RAY", {}),
+            "TARGETS": {
+                "disabled-cluster": {
+                    "RAY_ADDRESS": "https://disabled.internal:8265",
+                    "HEADERS": {},
+                },
+                "proxy-header-cluster": {
+                    "RAY_ADDRESS": "https://proxy.internal:8265",
+                    "HEADERS": {"X-Ray-Authorization": "Bearer proxy-secret"},
+                },
+            },
+        }
+        monkeypatch.setattr(
+            dashboard_sdk,
+            "get_auth_headers_if_auth_enabled",
+            _strict_261_auth_headers,
+        )
+        monkeypatch.setattr(
+            SubmissionClient,
+            "_check_connection_and_version",
+            lambda self, **_kwargs: None,
+        )
+        clear_job_client_cache()
+        try:
+            job_empty = ray_job_module._address_pinned_job_client(
+                "https://disabled.internal:8265",
+                target_key="disabled-cluster",
+                use_cache=False,
+            )
+            job_proxy = ray_job_module._address_pinned_job_client(
+                "https://proxy.internal:8265",
+                target_key="proxy-header-cluster",
+                use_cache=False,
+            )
+            state_empty = _address_pinned_state_client(
+                "https://disabled.internal:8265",
+                target_key="disabled-cluster",
+            )
+            state_proxy = _address_pinned_state_client(
+                "https://proxy.internal:8265",
+                target_key="proxy-header-cluster",
+            )
+
+            assert job_empty._headers == {}
+            assert job_proxy._headers == {"X-Ray-Authorization": "Bearer proxy-secret"}
+            assert state_empty._headers == {"Content-Type": "application/json"}
+            assert state_proxy._headers == {
+                "X-Ray-Authorization": "Bearer proxy-secret",
+                "Content-Type": "application/json",
+            }
+        finally:
+            clear_job_client_cache()
 
 
 @pytest.mark.django_db
