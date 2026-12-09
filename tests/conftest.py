@@ -246,7 +246,12 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         raise pytest.UsageError(str(error)) from error
     try:
         session.config.stash[_REAL_RAY_OWNERSHIP_KEY] = ownership
+        session.config.pluginmanager.register(
+            _RealRayCompletion(), name="django-ray-ownership-completion"
+        )
     except BaseException:
+        if session.config.stash.get(_REAL_RAY_OWNERSHIP_KEY, None) is ownership:
+            del session.config.stash[_REAL_RAY_OWNERSHIP_KEY]
         ownership.release()
         raise
 
@@ -281,14 +286,15 @@ def _release_real_ray_ownership(config: pytest.Config) -> None:
     ownership.release()
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Shut down any shared local Ray runtime before releasing host ownership."""
-    del exitstatus
-    try:
-        shutdown_shared_local_ray()
-    finally:
-        _release_real_ray_ownership(session.config)
+class _RealRayCompletion:
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int) -> None:
+        """Shut down any shared local Ray runtime before releasing host ownership."""
+        del exitstatus
+        try:
+            shutdown_shared_local_ray()
+        finally:
+            _release_real_ray_ownership(session.config)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

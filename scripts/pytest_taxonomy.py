@@ -174,21 +174,22 @@ def _selected_report(state: _PluginState) -> dict[str, object]:
     }
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Publish exact serial collection evidence for the inventory runner."""
-    global _LAST_RUN_REPORT
+class InventoryCompletion:
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int) -> None:
+        """Publish exact serial collection evidence for the inventory runner."""
+        global _LAST_RUN_REPORT
 
-    state = _state(session.config)
-    if state is None:
-        return
-    report = {
-        "mode": "serial",
-        **_selected_report(state),
-        "valid": True,
-        "errors": [],
-    }
-    _LAST_RUN_REPORT = report
+        state = _state(session.config)
+        if state is None:
+            return
+        report = {
+            "mode": "serial",
+            **_selected_report(state),
+            "valid": True,
+            "errors": [],
+        }
+        _LAST_RUN_REPORT = report
 
 
 def consume_last_run_report() -> dict[str, object] | None:

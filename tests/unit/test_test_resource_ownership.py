@@ -37,6 +37,7 @@ class _Config:
     rootpath: Path
     option: _ConfigOption = field(default_factory=_ConfigOption)
     stash: dict[object, object] = field(default_factory=dict)
+    pluginmanager: pytest.PytestPluginManager = field(default_factory=pytest.PytestPluginManager)
 
 
 @dataclass
@@ -363,6 +364,7 @@ def test_real_ray_ownership_ignores_non_executing_final_selections(
     )
 
     conftest.pytest_collection_finish(session)  # type: ignore[arg-type]
+    assert session.config.pluginmanager.get_plugin("django-ray-ownership-completion") is None
 
 
 @pytest.mark.parametrize("first_release_hook", ["sessionfinish", "unconfigure"])
@@ -405,12 +407,14 @@ def test_real_ray_ownership_uses_final_items_and_releases_once(
     conftest.pytest_collection_finish(session)  # type: ignore[arg-type]
     assert len(acquired) == 1
 
+    assert config.pluginmanager.get_plugin("django-ray-ownership-completion") is not None
+    finish = config.pluginmanager.hook.pytest_sessionfinish
     if first_release_hook == "sessionfinish":
-        conftest.pytest_sessionfinish(session, 0)  # type: ignore[arg-type]
+        finish(session=session, exitstatus=0)
         conftest.pytest_unconfigure(config)  # type: ignore[arg-type]
     else:
         conftest.pytest_unconfigure(config)  # type: ignore[arg-type]
-        conftest.pytest_sessionfinish(session, 0)  # type: ignore[arg-type]
+        finish(session=session, exitstatus=0)
 
     assert release_calls == [True]
 

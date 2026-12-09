@@ -62,11 +62,11 @@ The `run` command supports every execution contract, domain, product boundary, l
 lane as serial, source-fenced evidence. Test-suite evidence schema 4 records selected and complete
 pre-selection collection identities and exact per-test outcomes without the retired execution or
 worker fields. This internal test-tooling schema is unrelated to django-ray's workflow-progress
-schema versions. The selector is an importable pytest plugin loaded by the serial pytest process. It
-remains inert during an ordinary pytest run and activates only when the manifest runner supplies an
-explicit lane. Each observation and variant label is stable for grouping; a generated sample UUID
-distinguishes repeated measurements. Run broad execution measurements only inside an explicitly
-bounded Linux environment; collection-only inventory does not execute workloads:
+schema versions. The selector activates when a pytest run receives an explicit lane. The manifest
+runner registers the inventory reporter with that serial invocation so it can publish the final
+collection report. Each observation and variant label is stable for grouping, and a generated sample
+UUID distinguishes repeated measurements. Run broad execution measurements only inside an explicitly
+bounded Linux environment. Use collection-only inventory to inspect the selection.
 
 ```bash
 uv run python scripts/test_suite_inventory.py run \

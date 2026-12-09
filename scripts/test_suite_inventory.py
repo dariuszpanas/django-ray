@@ -1119,7 +1119,7 @@ def run_lane(
         *pytest_arguments,
     ]
     with bound_source(root, source_manifest):
-        exit_code = pytest.main(arguments, plugins=[plugin])
+        exit_code = pytest.main(arguments, plugins=[plugin, pytest_taxonomy.InventoryCompletion()])
     collection_report = pytest_taxonomy.consume_last_run_report()
     finished = time.perf_counter()
     source_after = _source_digest(root, manifest_path, source_manifest)
