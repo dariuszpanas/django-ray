@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Refresh workflow plan fingerprints after same-length edits to included local
+  RuntimeEnv files, even when the filesystem reports the previous metadata.
+  Files excluded by Ray still leave the fingerprint unchanged.
 - Preserve isolated named-target `JobSubmissionClient` and `StateApiClient`
   initialization under Ray 2.61+ default token auth when a target configures
   no `Authorization` header (for example, empty `HEADERS={}` against a
