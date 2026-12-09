@@ -18,7 +18,6 @@ import math
 import os
 import re
 import sys
-import threading
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -2583,33 +2582,13 @@ def _code_location_identity(
     return {"identity": "unresolved"}, {path}
 
 
-_LOCAL_FILE_HASH_CACHE_MAX = 4096
-_LOCAL_FILE_HASH_CACHE: dict[tuple[int, int, int, int], str] = {}
-_LOCAL_FILE_HASH_CACHE_LOCK = threading.Lock()
-
-
-def _cached_file_sha256(candidate: Path, stat_result: os.stat_result) -> str:
-    """Hash one local file, reusing cached SHA-256 when stat identity is unchanged."""
-    cache_key = (
-        stat_result.st_dev,
-        stat_result.st_ino,
-        stat_result.st_mtime_ns,
-        stat_result.st_size,
-    )
-    with _LOCAL_FILE_HASH_CACHE_LOCK:
-        cached = _LOCAL_FILE_HASH_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
+def _file_sha256(candidate: Path) -> str:
+    """Hash the current file contents even when filesystem metadata repeats."""
     content_digest = hashlib.sha256()
     with candidate.open("rb") as source:
         while chunk := source.read(1024 * 1024):
             content_digest.update(chunk)
-    digest_hex = content_digest.hexdigest()
-    with _LOCAL_FILE_HASH_CACHE_LOCK:
-        if len(_LOCAL_FILE_HASH_CACHE) >= _LOCAL_FILE_HASH_CACHE_MAX:
-            _LOCAL_FILE_HASH_CACHE.clear()
-        _LOCAL_FILE_HASH_CACHE[cache_key] = digest_hex
-    return digest_hex
+    return content_digest.hexdigest()
 
 
 def _local_path_identity(path: Path, *, excludes: list[str]) -> dict[str, Any]:
@@ -2618,7 +2597,7 @@ def _local_path_identity(path: Path, *, excludes: list[str]) -> dict[str, Any]:
         file_stat = resolved.stat()
         if file_stat.st_size > MAX_CODE_TREE_BYTES:
             raise _IdentityBudgetExceededError
-        digest = _cached_file_sha256(resolved, file_stat)
+        digest = _file_sha256(resolved)
         return {"kind": "local_file_snapshot", "sha256": digest}
     if not resolved.is_dir():
         raise WorkflowPlanValidationError("RuntimeEnv code path does not exist")
@@ -2651,7 +2630,7 @@ def _local_path_identity(path: Path, *, excludes: list[str]) -> dict[str, Any]:
             byte_count += file_stat.st_size
             if file_count > MAX_CODE_TREE_FILES or byte_count > MAX_CODE_TREE_BYTES:
                 raise _IdentityBudgetExceededError
-            records.append(("file", relative, _cached_file_sha256(candidate, file_stat)))
+            records.append(("file", relative, _file_sha256(candidate)))
             return
         raise WorkflowPlanValidationError("RuntimeEnv code trees contain a special file")
 

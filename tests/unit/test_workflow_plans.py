@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import pickle
 import sys
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -1624,13 +1626,24 @@ def test_local_code_identity_uses_ray_working_dir_exclusions(
     ignored.write_text("VALUE = 1\n", encoding="utf-8")
     mercurial = source / ".hg"
     mercurial.mkdir()
-    included = mercurial / "included"
+    included = (mercurial / "included").resolve()
     included.write_text("one\n", encoding="utf-8")
     signature = step(increment, runtime_env={"working_dir": str(source)})
 
     baseline = _materialize(signature, 1).plan
     ignored.write_text("VALUE = 2\n", encoding="utf-8")
     default_excluded_change = _materialize(signature, 1).plan
+
+    # Model filesystems that report the same metadata after a rapid same-size rewrite.
+    included_stat = included.stat()
+    original_stat = Path.stat
+
+    def stat_with_unchanged_metadata(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if path == included:
+            return included_stat
+        return original_stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", stat_with_unchanged_metadata)
     included.write_text("two\n", encoding="utf-8")
     included_change = _materialize(signature, 1).plan
 
