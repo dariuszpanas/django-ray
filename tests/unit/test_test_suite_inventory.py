@@ -788,6 +788,10 @@ def test_run_lane_rejects_same_count_identity_substitution_with_bounded_diagnost
     ) -> int:
         plugin = plugins[0]
         assert isinstance(plugin, inventory_module._RuntimePlugin)
+        assert any(
+            isinstance(candidate, inventory_module.pytest_taxonomy.InventoryCompletion)
+            for candidate in plugins
+        )
         stamp = plugin.started + 0.001
         plugin.collection_started = stamp
         plugin.collection_finished = stamp
