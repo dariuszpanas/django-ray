@@ -815,7 +815,17 @@ class FilesystemResultStorage:
         resolved_path: Path | None = None
         full_path = self.root_path.joinpath(*metadata.relative_path.split("/"))
         try:
-            resolved_path = full_path.resolve(strict=False)
+            candidate = full_path.resolve(strict=False)
+            if (
+                os.name == "nt"
+                and candidate.drive.startswith("\\\\?\\")
+                and not self.root_path.drive.startswith("\\\\?\\")
+            ):
+                # A concurrent mkdir can leave the extended prefix on an otherwise
+                # ordinary path while Windows resolves a missing payload. Resolve
+                # again and check containment against the original root below.
+                candidate = full_path.resolve(strict=False)
+            resolved_path = candidate
         except (OSError, OverflowError, RuntimeError, ValueError):
             pass
         if resolved_path is None:
