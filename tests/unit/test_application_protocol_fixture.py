@@ -45,8 +45,10 @@ def checkpoint():
 
 
 def test_real_manager_skips_owned_row_while_api_status_and_metrics_expose_it(
-    manager, client, settings
+    manager, client, settings, monkeypatch
 ):
+    now = timezone.now()
+    monkeypatch.setattr(timezone, "now", lambda: now)
     owned = fixture.Fixture("before")
     baseline = fixture.policy_state().revision
     headers = {"HTTP_AUTHORIZATION": f"Bearer {settings.DJANGO_API_TOKEN}"}
@@ -55,6 +57,8 @@ def test_real_manager_skips_owned_row_while_api_status_and_metrics_expose_it(
     owned.seed(checkpoint)
     assert owned.observe() is False
     assert manager.claim_and_process_tasks(["default"], concurrency=1) == 0
+    # Advance the test clock to model a heartbeat after queueing.
+    now += timedelta(microseconds=1)
     TaskWorkerLease.objects.filter(pk=manager.worker_id).update(last_heartbeat_at=timezone.now())
     assert owned.observe() is True
     owned.status()
