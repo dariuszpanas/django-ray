@@ -31,6 +31,10 @@ class _FakeRef:
         return f"_FakeRef({self.name!r})"
 
 
+class _FakeRayTaskError(Exception):
+    """Ray task error used by the fake cancellation runtime."""
+
+
 class _FakeRay(ModuleType):
     def __init__(self) -> None:
         super().__init__("ray")
@@ -92,7 +96,10 @@ class TestRayCoreCancellationAndCompletionLifecycle:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake = _FakeRay()
+        exceptions = ModuleType("ray.exceptions")
+        exceptions.__dict__["RayTaskError"] = _FakeRayTaskError
         monkeypatch.setitem(sys.modules, "ray", fake)
+        monkeypatch.setitem(sys.modules, "ray.exceptions", exceptions)
         runner = RayCoreRunner()
 
         hung_ref = _FakeRef("hung")
