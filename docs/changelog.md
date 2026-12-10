@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Retry filesystem result path resolution on Windows when a concurrent
+  first write leaves the extended path prefix in the result. The resolved
+  path must still be inside the configured storage root.
 - Refresh workflow plan fingerprints after same-length edits to included local
   RuntimeEnv files, even when the filesystem reports the previous metadata.
   Files excluded by Ray still leave the fingerprint unchanged.

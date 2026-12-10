@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import sys
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -1301,6 +1302,38 @@ class TestResultReferenceIntegrity:
         assert storage.load(reference=references[0]) == "payload"
         assert len(list(tmp_path.rglob("*.json"))) == 1
         assert list(tmp_path.rglob(".django-ray-result-*.tmp")) == []
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows path resolution")
+    @pytest.mark.parametrize("stays_within_root", [True, False])
+    def test_filesystem_retries_transient_extended_result_path(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stays_within_root: bool
+    ) -> None:
+        storage = FilesystemResultStorage(tmp_path)
+        original_resolve = Path.resolve
+        outside_path = tmp_path.with_name(tmp_path.name + "-outside") / "payload.json"
+        lookup_count = 0
+
+        def _resolve(path: Path, strict: bool = False) -> Path:
+            nonlocal lookup_count
+            resolved = original_resolve(path, strict=strict)
+            if path.suffix != ".json" or not path.is_relative_to(storage.root_path):
+                return resolved
+            lookup_count += 1
+            if lookup_count == 1:
+                # Windows can return this spelling while the shard directory appears.
+                return Path("\\\\?\\" + str(resolved))
+            return resolved if stays_within_root else outside_path
+
+        monkeypatch.setattr(Path, "resolve", _resolve)
+        if stays_within_root:
+            reference = storage.store(serialized_result="payload")
+            assert lookup_count == 2
+            assert storage.load(reference=reference) == "payload"
+        else:
+            with pytest.raises(ResultStorageError, match="Result reference is invalid"):
+                storage.store(serialized_result="payload")
+            assert lookup_count == 2
+            assert not outside_path.exists()
 
     def test_filesystem_falls_back_atomically_when_hard_links_are_unsupported(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
