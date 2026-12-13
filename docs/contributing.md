@@ -1,8 +1,8 @@
 # Contributing
 
-Required Linux CI executes the primary test lanes directly through `pyrn`
-(keeping required `real_ray` execution wrapped in `scripts/observe_pytest_exit.py`
-for native shutdown diagnostics) and validates conditional deployed
+Local Make targets and required Linux CI use `pyrn` 0.6.0 for primary tests.
+CI keeps `real_ray` execution wrapped in `scripts/observe_pytest_exit.py`
+for native shutdown diagnostics and validates conditional deployed
 qualifications through `Qualification Gate`. The retired advisory test-planning
 and `pyrn` shadow workflows have been removed.
 
@@ -10,10 +10,12 @@ Pull-request CI preserves full cold-suite coverage verification while accelerati
 non-coverage lanes with fail-closed symbol-level TIA and CAS caching:
 
 - `Test (Python 3.12)` and `Test (Python 3.14)` always execute the full portable
-  library suite cold (`tier: full`, `--cov-sysmon`) plus `real_ray`, enforcing the
-  95% global and 90% worker/Ray Job coverage floors. Every `push` to `main` runs
+  library suite cold (`tier: full`, `--cov-sysmon`). The portable step collects
+  partial coverage. After `real_ray` appends its results, CI enforces the 95%
+  global floor and checks the 90% worker/Ray Job floors on Python 3.12.
+  Every `push` to `main` runs
   100% cold full-suite verification across all matrix versions and seeds fresh
-  `pyrn` CAS caches keyed by resolved dependency fingerprints.
+  `pyrn` CAS caches keyed by runner version and dependency fingerprints.
 - Non-coverage PR lanes (`Test (Python 3.13)` portable tests, `Testproject & Tooling`,
   and `Dependencies (minimum-direct / latest)`) use `pyrn` symbol-level TIA
   (`tier: strict`, `unknown_path_policy = "full"`) against the PR base commit. Any
@@ -93,7 +95,7 @@ make test
 
 Run `make workflow-check` to check immutable Actions/container references and the
 YAGA `recommended-v3` workflow security profile. This uses the pinned released
-`yaga-cli==0.7.0` through uvx; it does not add a package runtime dependency.
+`yaga-cli==0.7.2` through uvx; it does not add a package runtime dependency.
 `make check` and the Linux `make ci` run these workflow checks too. The required
 CI lint job includes them in `.yaga/checks/repository.toml` alongside the committed
 tree policies described below.
@@ -103,8 +105,10 @@ To try the global installation instead, run `make workflow-check YAGA=yaga` or
 `yaga repo check --plan .yaga/checks/workflows.toml`. Compare its `yaga --version`
 with the repository pin before relying on equivalent results. When upgrading YAGA,
 review its release notes and update the pinned CLI entries in `Makefile`,
-`scripts/check_commits.py` and `scripts/check_repository_policy.py` together.
-Review the trusted commit Action pin separately, then rerun the baseline and CI.
+`scripts/check_commits.py`, `scripts/check_repository_policy.py`, the CI offline
+check and `testing/linux/Dockerfile` together. Align the policy version floors
+and review the Action pins in `commit-messages.yml` and `pr-review.yml` before
+rerunning the baseline and CI.
 
 After committing, fetch `origin` and run `uv run make pre-push-check`. It combines
 the ordinary quality checks, retained commit checks, and `make repository-check`:
@@ -119,7 +123,7 @@ the ordinary quality checks, retained commit checks, and `make repository-check`
 - Branch names matching the documented prefixes, including `perf/` and `ci/`, or
   the existing `main` and Dependabot namespaces.
 - Changes to YAGA policy files accompanied by contributor-guidance changes, plus
-  strict schema and `required-version = ">=0.7.0"` verification across every tracked
+  strict schema and `required-version = ">=0.7.2"` verification across every tracked
   YAGA policy file (`yaga policy check --strict`). YAGA's path-only coupling does
   not prove test coverage or dependency-lock consistency; tests and locked
   dependency validation remain separate checks.
@@ -133,7 +137,7 @@ HEAD so workflow files and committed checks describe the same candidate. Detache
 checkouts require an explicit branch. CI supplies exact event SHAs and the source
 branch through environment variables, without shell interpolation.
 
-The released YAGA 0.7.0 CLI provides these checks; no development checkout is needed.
+The released YAGA 0.7.2 CLI provides these checks; no development checkout is needed.
 CI also runs `make workflow-lint` through YAGA's digest-pinned actionlint container,
 with bounded resources and verified cleanup. It is not part of the resource-free
 local gate: run it locally only with an explicitly admitted Docker daemon. These
@@ -741,7 +745,7 @@ publisher guard remains.
 This workflow does not revoke existing approvals or publish an authoritative current-head merge
 status. Its comment is informational, and GitHub's final-read/publication race still exists.
 Required CI, merge rules, and explicit user authorization remain independently enforced. Both the
-workflow-only triage policy and repository-wide quality checks use released YAGA 0.7.0.
+workflow-only triage policy and repository-wide quality checks use released YAGA 0.7.2.
 
 External contributions remain welcome through normal PR creation and maintainer review. Before
 an agent approves workflow execution, submits an approving review, enables auto-merge or merges
@@ -1186,9 +1190,9 @@ By contributing, you agree that your contributions will be licensed under the BS
 ### YAGA commit policy
 
 The required `Commit Messages` check and local hook/Make commands use released
-YAGA 0.7.0 with the structural policy in `.yaga.toml` and PR description rules in
+YAGA 0.7.2 with the structural policy in `.yaga.toml` and PR description rules in
 `.yaga/description-policy.toml`. Every tracked YAGA policy declares
-`required-version = ">=0.7.0"` and passes `yaga policy check --strict` during
+`required-version = ">=0.7.2"` and passes `yaga policy check --strict` during
 `make repository-check`. Spelling with pinned Typos 1.50.2 is an explicit
 additional check. Node.js and npm are no longer development prerequisites.
 
@@ -1264,6 +1268,7 @@ unrelated workflow status names.
 
 The active ruleset requires `Qualification Gate`, `CI Gate` and `Commit Messages`.
 The individual conditional qualification contexts were replaced after the aggregate
-passed all selected workloads. Keep strict up-to-date checks, CodeQL and the other
-repository protections. Windows remains advisory; transaction/data upgrade checks
-retain their separate affected-gate requirements.
+passed all selected workloads. GitHub can rebase a passing PR onto newer `main`
+commits without requiring a branch update. Checks apply to the current PR head.
+CodeQL and the other repository protections remain in force. Windows remains advisory.
+Transaction and data upgrade checks retain their separate affected-gate requirements.

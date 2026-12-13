@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Update the CI and local test runner to `pyrn` 0.6.0 and use fresh caches
+  for this version. Align commit checks, repository policies and automated
+  pull request reviews on YAGA 0.7.2.
 - Keep the package minimum at `ray[default]>=2.60.1` while advancing the
   contributor lock (`uv.lock`), `Dockerfile.ray`, Kustomize overlays, CI
   `live-cluster` / Ray Data probes, qualification harnesses, and dormant

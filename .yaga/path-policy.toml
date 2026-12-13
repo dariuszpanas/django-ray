@@ -1,3 +1,3 @@
-required-version = ">=0.7.0"
+required-version = ">=0.7.2"
 path-policy-version = 1
 profile = "windows-compatible-v1"
