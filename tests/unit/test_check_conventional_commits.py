@@ -3,7 +3,7 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-from scripts import check_commits
+from scripts import check_commits, check_repository_policy
 
 ROOT = Path(__file__).parents[2]
 
@@ -16,7 +16,7 @@ def test_commit_tools_are_pinned_and_node_assets_are_retired() -> None:
     assert check_commits.YAGA_COMMAND[:6] == (
         "uvx",
         "--from",
-        "yaga-cli==0.7.0",
+        "yaga-cli==0.7.2",
         "--with",
         "typos==1.50.2",
         "yaga",
@@ -37,9 +37,22 @@ def test_commit_tools_are_pinned_and_node_assets_are_retired() -> None:
     assert "package-ecosystem: npm" not in _read(".github/dependabot.yml")
 
 
+def test_yaga_cli_and_policy_versions_match_across_environments() -> None:
+    command = check_commits.YAGA_COMMAND[:6]
+    assert check_repository_policy.YAGA == command
+    assert _read("Makefile").count(" ".join(command)) == 2
+    for path in (".github/workflows/ci.yml", "testing/linux/Dockerfile"):
+        assert " ".join(command) in _read(path)
+
+    version = command[2].removeprefix("yaga-cli==")
+    for policy in [ROOT / ".yaga.toml", *(ROOT / ".yaga").rglob("*.toml")]:
+        config = tomllib.loads(policy.read_text(encoding="utf-8"))
+        assert config.get("agent-review", config)["required-version"] == f">={version}", policy
+
+
 def test_explicit_consumer_policy_preserves_structural_boundaries() -> None:
     root = tomllib.loads(_read(".yaga.toml"))
-    assert root["required-version"] == ">=0.7.0"
+    assert root["required-version"] == ">=0.7.2"
     policy = root["commit"]
     assert policy["header-max-length"] == policy["body-max-line-length"] == 72
     assert policy["description-min-length"] == 10
@@ -108,7 +121,7 @@ def test_linux_image_warms_offline_tools_after_cache_cleanup() -> None:
     image = _read("testing/linux/Dockerfile")
     assert "COPY --from=uv /uv /uvx /usr/local/bin/" in image
     assert "NODE_IMAGE" not in image and "npm ci" not in image
-    assert image.index("uv cache clean") < image.index("uvx --from yaga-cli==0.7.0")
+    assert image.index("uv cache clean") < image.index("uvx --from yaga-cli==0.7.2")
     assert image.index("uvx --from typos==1.50.2") < image.index("image_support.py record")
     assert "ENV UV_NO_SYNC=1 UV_OFFLINE=1" in image
     workflow = _read(".github/workflows/ci.yml")

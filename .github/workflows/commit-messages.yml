@@ -44,14 +44,14 @@ jobs:
           tar -xzf "$archive" -C "$tool_dir" ./typos
           "$tool_dir/typos" --version
           echo "$tool_dir" >> "$GITHUB_PATH"
-      - uses: dariuszpanas/yaga@3694dd200502b8a3bc766a73462e15eac47e4025 # v0.7.0
+      - uses: dariuszpanas/yaga@213c7dcc9a81cc6e5a702f2a0614ad81be661687 # v0.7.2
         with:
           trusted-config: .yaga.toml
       - name: Check pull-request description
         if: >-
           github.event.pull_request.user.login != 'dependabot[bot]' ||
           github.event.pull_request.user.type != 'Bot'
-        uses: dariuszpanas/yaga@3694dd200502b8a3bc766a73462e15eac47e4025 # v0.7.0
+        uses: dariuszpanas/yaga@213c7dcc9a81cc6e5a702f2a0614ad81be661687 # v0.7.2
         with:
           check: pr-description
           policy: .yaga/description-policy.toml

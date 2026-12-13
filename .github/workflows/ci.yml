@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           export UV_CACHE_DIR="$RUNNER_TEMP/policy-cache-prepared"
-          uvx --from yaga-cli==0.7.0 --with typos==1.50.2 yaga --version
+          uvx --from yaga-cli==0.7.2 --with typos==1.50.2 yaga --version
           uvx --from typos==1.50.2 typos --version
           python - <<'PYTHON'
           import os
@@ -216,7 +216,7 @@ jobs:
         timeout-minutes: 2
         env:
           DJANGO_RAY_REQUIRE_NATIVE_DEBUGGER: "1"
-        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
+        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
         with:
           command: run
           repo: .
@@ -229,7 +229,7 @@ jobs:
           targets: tests/unit/test_observe_pytest_exit.py
 
       - name: Run portable tests with pyrn
-        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
+        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
         with:
           command: run
           repo: .
@@ -241,6 +241,8 @@ jobs:
           base: ${{ (matrix.python-version == '3.13' && github.event_name == 'pull_request') && github.event.pull_request.base.sha || '' }}
           cov-sysmon: ${{ matrix.python-version != '3.13' || github.event_name != 'pull_request' }}
           cov-out: ${{ (matrix.python-version != '3.13' || github.event_name != 'pull_request') && '.coverage' || '' }}
+          # Apply the global floor after real_ray appends its coverage. Any nonempty input enables coverage.
+          cov-fail-under: ${{ (matrix.python-version != '3.13' || github.event_name != 'pull_request') && '0' || '' }}
           metrics-kv: "true"
           markers: not live_cluster and not real_ray and not tooling and (not postgresql or sqlite_compatible)
 
@@ -424,7 +426,7 @@ jobs:
       - name: Run PostgreSQL coordination and polling tests
         env:
           COVERAGE_CORE: "sysmon"
-        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
+        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
         with:
           command: run
           repo: .
@@ -666,7 +668,7 @@ jobs:
           fi
 
       - name: Set up pyrn
-        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
+        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
         with:
           command: doctor
           repo: .
@@ -792,12 +794,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pyrn-cache
-          key: pyrn-cas-v1-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
+          key: pyrn-cas-0.6.0-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
           restore-keys: |
-            pyrn-cas-v1-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-
+            pyrn-cas-0.6.0-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-
 
       - name: Run tooling tests with pyrn
-        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
+        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
         with:
           command: run
           repo: .
@@ -814,7 +816,7 @@ jobs:
           markers: tooling and not repo_policy and not live_cluster and not real_ray and (not postgresql or sqlite_compatible)
 
       - name: Run repo-policy tests without TIA or cache
-        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
+        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
         with:
           command: run
           repo: .
@@ -832,7 +834,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pyrn-cache
-          key: pyrn-cas-v1-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
+          key: pyrn-cas-0.6.0-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
 
       - name: Validate sample project
         run: uv run make test-testproject
@@ -844,7 +846,7 @@ jobs:
         timeout-minutes: 2
         env:
           REQUIRE_HTTP_RECYCLE_PROOF: "1"
-        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
+        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
         with:
           command: run
           repo: .
@@ -995,15 +997,15 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pyrn-cache
-          key: pyrn-cas-v1-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
+          key: pyrn-cas-0.6.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
           restore-keys: |
-            pyrn-cas-v1-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-
+            pyrn-cas-0.6.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-
 
       - name: Run tests
         env:
           PYTHONFAULTHANDLER: "1"
           RAY_ENABLE_UV_RUN_RUNTIME_ENV: "0"
-        uses: dariuszpanas/pyrn@73437140090543f33b461f6fad4e3b32e1f4043b # v0.3.1
+        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
         with:
           command: run
           repo: .
@@ -1024,7 +1026,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pyrn-cache
-          key: pyrn-cas-v1-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
+          key: pyrn-cas-0.6.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
 
   ray-data-golden-path:
     if: github.event_name != 'pull_request_target'

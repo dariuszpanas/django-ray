@@ -60,7 +60,7 @@ linux-test-aggregate:
 # Install dependencies
 install:
 	uv sync
-	uvx --from yaga-cli==0.7.0 --with typos==1.50.2 yaga --version
+	uvx --from yaga-cli==0.7.2 --with typos==1.50.2 yaga --version
 	$(MAKE) configure-git
 
 # Configure this worktree to use the tracked commit template and hook.
@@ -85,7 +85,7 @@ commit-policy-test:
 	python -m scripts.check_commit_policy
 
 # Workflow checks; override YAGA=yaga to use a global installation.
-YAGA ?= uvx --from yaga-cli==0.7.0 --with typos==1.50.2 yaga
+YAGA ?= uvx --from yaga-cli==0.7.2 --with typos==1.50.2 yaga
 YAGA_FORMAT ?= text
 workflow-check:
 	$(YAGA) repo check --plan .yaga/checks/workflows.toml --format $(YAGA_FORMAT)
@@ -129,7 +129,7 @@ audit-dependencies:
 	python scripts/audit_runtime_dependencies.py
 
 # Primary test runner; override PYRN=pyrn to use a global installation.
-PYRN ?= uvx --isolated pyrn==0.3.1
+PYRN ?= uvx --isolated pyrn==0.6.0
 
 # Run all tests with pyrn
 test:
@@ -160,7 +160,7 @@ test-pyrn-tia:
 
 test-pyrn-cov:
 	$(PYRN) run --repo . -w auto --role verify --cov-sysmon --cov-out .coverage --metrics-kv \
-		-m "not real_ray and not live_cluster and not postgresql"
+		--cov-fail-under=0 --cov-report=none -m "not real_ray and not live_cluster and not postgresql"
 	coverage report --fail-under=0
 
 pyrn-daemon-start:

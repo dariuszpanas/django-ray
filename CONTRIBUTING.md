@@ -169,7 +169,7 @@ claims about intent. A hold fails the triage step and prevents automatic review 
 owner-only publisher guard still applies after acknowledgment. Triage comments do not approve
 workflow execution, revoke existing reviews, supply a required current-head merge status or grant
 an agent permission to merge. Both trusted triage/review and repository-wide YAGA quality
-checks are pinned to the same released YAGA 0.7.0 version.
+checks are pinned to the same released YAGA 0.7.2 version.
 
 Path-selected deployed evidence is reviewed under the affected-gate policy. The public
 `Transaction Qualification` workflow runs the installed-wheel PostgreSQL fixture for relevant
@@ -197,7 +197,7 @@ then push rewritten branches with `--force-with-lease`. Do not collapse genuinel
 retain each one as a focused commit with its own descriptive body and `Validation:` trailer. Validate
 the final PR title separately before enabling auto-merge.
 
-If an auto-merge PR becomes stale or conflicts, update the branch from the latest `main`, resolve
+If an auto-merge PR conflicts with `main`, update the branch from the latest `main`, resolve
 conflicts, rerun the affected checks, re-evaluate the full-gate triggers below, and push. Auto-merge
 waits for the new head's checks. The merge policy requires `Commit Messages`, `CI Gate`,
 `Qualification Gate`, one approving review (with stale reviews dismissed on push and extra approval
@@ -318,9 +318,9 @@ or tests and must not contain secrets. Work must continue normally when Obsidian
 ### YAGA commit policy
 
 The required `Commit Messages` check and local hook/Make commands use released
-YAGA 0.7.0 with the structural policy in `.yaga.toml` and PR description rules in
+YAGA 0.7.2 with the structural policy in `.yaga.toml` and PR description rules in
 `.yaga/description-policy.toml`. All tracked YAGA policies declare
-`required-version = ">=0.7.0"` and are audited by `yaga policy check --strict`
+`required-version = ">=0.7.2"` and are audited by `yaga policy check --strict`
 during `make repository-check`. Spelling with pinned Typos 1.50.2 is an explicit
 additional check. Node.js and npm are no longer development prerequisites.
 
@@ -398,6 +398,7 @@ unrelated workflow status names.
 
 The active ruleset requires `Qualification Gate`, `CI Gate` and `Commit Messages`.
 The individual conditional qualification contexts were replaced after the aggregate
-passed all selected workloads. Keep strict up-to-date checks, CodeQL and the other
-repository protections. Windows remains advisory; transaction/data upgrade checks
-retain their separate affected-gate requirements.
+passed all selected workloads. GitHub can rebase a passing PR onto newer `main`
+commits without requiring a branch update. Checks apply to the current PR head.
+CodeQL and the other repository protections remain in force. Windows remains advisory.
+Transaction and data upgrade checks retain their separate affected-gate requirements.
