@@ -216,7 +216,7 @@ jobs:
         timeout-minutes: 2
         env:
           DJANGO_RAY_REQUIRE_NATIVE_DEBUGGER: "1"
-        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
+        uses: dariuszpanas/pyrn@b18675119ce9a938adea679ba98607eea738ba3b # v0.8.0
         with:
           command: run
           repo: .
@@ -229,7 +229,7 @@ jobs:
           targets: tests/unit/test_observe_pytest_exit.py
 
       - name: Run portable tests with pyrn
-        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
+        uses: dariuszpanas/pyrn@b18675119ce9a938adea679ba98607eea738ba3b # v0.8.0
         with:
           command: run
           repo: .
@@ -243,6 +243,7 @@ jobs:
           cov-out: ${{ (matrix.python-version != '3.13' || github.event_name != 'pull_request') && '.coverage' || '' }}
           # Apply the global floor after real_ray appends its coverage. Any nonempty input enables coverage.
           cov-fail-under: ${{ (matrix.python-version != '3.13' || github.event_name != 'pull_request') && '0' || '' }}
+          fail-on-empty: ${{ !(matrix.python-version == '3.13' && github.event_name == 'pull_request') }}
           metrics-kv: "true"
           markers: not live_cluster and not real_ray and not tooling and (not postgresql or sqlite_compatible)
 
@@ -426,7 +427,7 @@ jobs:
       - name: Run PostgreSQL coordination and polling tests
         env:
           COVERAGE_CORE: "sysmon"
-        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
+        uses: dariuszpanas/pyrn@b18675119ce9a938adea679ba98607eea738ba3b # v0.8.0
         with:
           command: run
           repo: .
@@ -668,7 +669,7 @@ jobs:
           fi
 
       - name: Set up pyrn
-        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
+        uses: dariuszpanas/pyrn@b18675119ce9a938adea679ba98607eea738ba3b # v0.8.0
         with:
           command: doctor
           repo: .
@@ -788,18 +789,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Restore pyrn CAS cache
-        id: restore-pyrn-cache
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/pyrn-cache
-          key: pyrn-cas-0.6.0-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
-          restore-keys: |
-            pyrn-cas-0.6.0-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-
-
       - name: Run tooling tests with pyrn
-        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
+        uses: dariuszpanas/pyrn@b18675119ce9a938adea679ba98607eea738ba3b # v0.8.0
         with:
           command: run
           repo: .
@@ -809,14 +800,14 @@ jobs:
           tier: ${{ github.event_name == 'pull_request' && 'strict' || 'full' }}
           tia: ${{ github.event_name == 'pull_request' }}
           base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
-          cache: "true"
-          cache-dir: ${{ runner.temp }}/pyrn-cache
+          cache: "false"
+          fail-on-empty: ${{ github.event_name != 'pull_request' }}
           metrics-kv: "true"
           extra-args: "-p no:locust"
           markers: tooling and not repo_policy and not live_cluster and not real_ray and (not postgresql or sqlite_compatible)
 
       - name: Run repo-policy tests without TIA or cache
-        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
+        uses: dariuszpanas/pyrn@b18675119ce9a938adea679ba98607eea738ba3b # v0.8.0
         with:
           command: run
           repo: .
@@ -829,13 +820,6 @@ jobs:
           metrics-kv: "true"
           markers: repo_policy and not live_cluster and not real_ray and (not postgresql or sqlite_compatible)
 
-      - name: Save pyrn CAS cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/pyrn-cache
-          key: pyrn-cas-0.6.0-tooling-py312-${{ hashFiles('uv.lock', '.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
-
       - name: Validate sample project
         run: uv run make test-testproject
 
@@ -846,7 +830,7 @@ jobs:
         timeout-minutes: 2
         env:
           REQUIRE_HTTP_RECYCLE_PROOF: "1"
-        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
+        uses: dariuszpanas/pyrn@b18675119ce9a938adea679ba98607eea738ba3b # v0.8.0
         with:
           command: run
           repo: .
@@ -969,7 +953,7 @@ jobs:
             "django-ninja==1.5.1" \
             "gunicorn==23.0" \
             "whitenoise==6.6" \
-            "pytest==8.3.3" \
+            "pytest==8.4.0" \
             "pytest-django==4.7" \
             "pytest-cov==4.0" \
             "pytest-xdist==3.8.0" \
@@ -990,43 +974,45 @@ jobs:
           set -euo pipefail
           hash="$(uv pip freeze --python .venv/bin/python | LC_ALL=C sort | sha256sum | cut -c1-16)"
           printf 'hash=%s\n' "$hash" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$hash" > "${RUNNER_TEMP}/pyrn-env-marker"
 
-      - name: Restore pyrn CAS cache
-        id: restore-pyrn-cache
+      - name: Check dependency environment marker
+        id: restore-env-marker
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/pyrn-cache
-          key: pyrn-cas-0.6.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
+          path: ${{ runner.temp }}/pyrn-env-marker
+          key: pyrn-env-0.8.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
           restore-keys: |
-            pyrn-cas-0.6.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-
+            pyrn-env-0.8.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-
+          lookup-only: "true"
 
       - name: Run tests
         env:
           PYTHONFAULTHANDLER: "1"
           RAY_ENABLE_UV_RUN_RUNTIME_ENV: "0"
-        uses: dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621 # v0.6.0
+        uses: dariuszpanas/pyrn@b18675119ce9a938adea679ba98607eea738ba3b # v0.8.0
         with:
           command: run
           repo: .
           python: .venv/bin/python
           workers: "4"
           role: verify
-          tier: ${{ (github.event_name == 'pull_request' && steps.restore-pyrn-cache.outputs.cache-matched-key != '') && 'strict' || 'full' }}
-          tia: ${{ github.event_name == 'pull_request' && steps.restore-pyrn-cache.outputs.cache-matched-key != '' }}
-          base: ${{ (github.event_name == 'pull_request' && steps.restore-pyrn-cache.outputs.cache-matched-key != '') && github.event.pull_request.base.sha || '' }}
-          cache: "true"
-          cache-dir: ${{ runner.temp }}/pyrn-cache
+          tier: ${{ (github.event_name == 'pull_request' && steps.restore-env-marker.outputs.cache-matched-key != '') && 'strict' || 'full' }}
+          tia: ${{ github.event_name == 'pull_request' && steps.restore-env-marker.outputs.cache-matched-key != '' }}
+          base: ${{ (github.event_name == 'pull_request' && steps.restore-env-marker.outputs.cache-matched-key != '') && github.event.pull_request.base.sha || '' }}
+          cache: "false"
+          fail-on-empty: ${{ !(github.event_name == 'pull_request' && steps.restore-env-marker.outputs.cache-matched-key != '') }}
           metrics-kv: "true"
           extra-args: "-p no:locust"
           markers: not live_cluster and not real_ray and not tooling and (not postgresql or sqlite_compatible)
 
-      - name: Save pyrn CAS cache
+      - name: Save dependency environment marker
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/pyrn-cache
-          key: pyrn-cas-0.6.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
+          path: ${{ runner.temp }}/pyrn-env-marker
+          key: pyrn-env-0.8.0-deps-${{ matrix.resolution }}-py${{ matrix.python-version }}-${{ steps.env-hash.outputs.hash }}-${{ hashFiles('.pyrn.toml', 'pyproject.toml') }}-${{ github.sha }}
 
   ray-data-golden-path:
     if: github.event_name != 'pull_request_target'
