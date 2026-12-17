@@ -192,14 +192,18 @@ def _is_repo_policy_test_item(item: pytest.Item) -> bool:
     return any(path.stem.startswith(prefix) for prefix in REPO_POLICY_TEST_PREFIXES)
 
 
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """Attach tooling and repo_policy lane markers during item collection."""
+    if _is_tooling_test_item(item) and item.get_closest_marker("tooling") is None:
+        item.add_marker(pytest.mark.tooling)
+    if _is_repo_policy_test_item(item) and item.get_closest_marker("repo_policy") is None:
+        item.add_marker(pytest.mark.repo_policy)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Require external-resource fixtures to declare their execution contract."""
     for item in items:
-        if _is_tooling_test_item(item) and item.get_closest_marker("tooling") is None:
-            item.add_marker(pytest.mark.tooling)
-        if _is_repo_policy_test_item(item) and item.get_closest_marker("repo_policy") is None:
-            item.add_marker(pytest.mark.repo_policy)
         for marker_name, required_marker_name in MARKER_IMPLICATIONS.items():
             if item.get_closest_marker(marker_name) is None:
                 continue
