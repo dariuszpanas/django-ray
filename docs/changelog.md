@@ -9,8 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Update the CI and local test runner to `pyrn` 0.6.0 and use fresh caches
-  for this version. Align commit checks, repository policies and automated
+- Update the CI and local test runner to `pyrn` 0.8.1, raise the development
+  and minimum-direct `pytest` floor to `>=8.4.0`, disable experimental `pyrn`
+  CAS result caching in CI and `make test-pyrn-tia` while keeping symbol-level
+  TIA and `0.8.1` dependency-environment drift markers, keep strict
+  `fail-on-empty` defaults across all lanes (with `pyrn` 0.8.1 treating
+  TIA-narrowed disjoint marker selections as zero-impact), attach `tooling` /
+  `repo_policy` lane markers in `pytest_itemcollected`, and add
+  `make pyrn-qualify`. Align commit checks, repository policies and automated
   pull request reviews on YAGA 0.7.2.
 - Keep the package minimum at `ray[default]>=2.60.1` while advancing the
   contributor lock (`uv.lock`), `Dockerfile.ray`, Kustomize overlays, CI

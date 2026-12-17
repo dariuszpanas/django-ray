@@ -1,27 +1,33 @@
 # Contributing
 
-Local Make targets and required Linux CI use `pyrn` 0.6.0 for primary tests.
+Local Make targets and required Linux CI use `pyrn` 0.8.1 (requiring Python 3.12+
+and `pytest>=8.4.0`) for primary tests.
 CI keeps `real_ray` execution wrapped in `scripts/observe_pytest_exit.py`
 for native shutdown diagnostics and validates conditional deployed
 qualifications through `Qualification Gate`. The retired advisory test-planning
 and `pyrn` shadow workflows have been removed.
 
 Pull-request CI preserves full cold-suite coverage verification while accelerating
-non-coverage lanes with fail-closed symbol-level TIA and CAS caching:
+non-coverage lanes with fail-closed symbol-level TIA:
 
 - `Test (Python 3.12)` and `Test (Python 3.14)` always execute the full portable
   library suite cold (`tier: full`, `--cov-sysmon`). The portable step collects
   partial coverage. After `real_ray` appends its results, CI enforces the 95%
   global floor and checks the 90% worker/Ray Job floors on Python 3.12.
   Every `push` to `main` runs
-  100% cold full-suite verification across all matrix versions and seeds fresh
-  `pyrn` CAS caches keyed by runner version and dependency fingerprints.
+  100% cold full-suite verification across all matrix versions and records fresh
+  resolved-dependency environment markers keyed by runner version and dependency
+  fingerprints.
 - Non-coverage PR lanes (`Test (Python 3.13)` portable tests, `Testproject & Tooling`,
   and `Dependencies (minimum-direct / latest)`) use `pyrn` symbol-level TIA
-  (`tier: strict`, `unknown_path_policy = "full"`) against the PR base commit. Any
-  unmapped file, global trigger, missing git history, or resolved dependency drift in
-  `Dependencies` fails closed to cold full-suite execution (`FullVerified`, bypassing
-  CAS reads). Python 3.13 still runs the full `real_ray` suite on every PR.
+  (`tier: strict`, `unknown_path_policy = "full"`) against the PR base commit with
+  experimental `pyrn` CAS result caching disabled (`cache: "false"`). Any unmapped
+  file, global trigger, missing git history, or resolved dependency drift in
+  `Dependencies` fails closed to cold full-suite execution (`FullVerified`). All
+  lanes keep `pyrn` 0.8.1's strict `fail-on-empty: true` default: TIA-narrowed PR
+  runs whose marker filter matches zero items inside impacted files exit `0` as
+  zero-impact, while full runs, full fallbacks, and empty suites still fail closed
+  with exit `5`. Python 3.13 still runs the full `real_ray` suite on every PR.
 - Deployed Kind/KubeRay qualification remains governed separately by
   `Qualification Gate` (`scripts/qualification_policy.json`).
 
@@ -277,6 +283,9 @@ uv run make test-pyrn
 
 # Symbol-level TIA-selected portable subset with pyrn
 uv run make test-pyrn-tia
+
+# Differential parity check (native pytest vs pure pyrn workers on portable subset)
+uv run make pyrn-qualify
 
 # Legacy pytest-xdist fallback for the default-resource local subset
 uv run make test-xdist
