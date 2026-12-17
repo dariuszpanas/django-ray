@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from django.core.validators import (
@@ -1191,6 +1192,8 @@ class TaskAttempt(models.Model):
         on_delete=models.CASCADE,
         related_name="attempts",
     )
+    if TYPE_CHECKING:
+        execution_id: int
     attempt_number = models.PositiveIntegerField()
     execution_generation = models.PositiveBigIntegerField(
         null=True,
@@ -1662,6 +1665,8 @@ class RayTargetPolicyRevision(models.Model):
         related_name="policy_revisions",
         editable=False,
     )
+    if TYPE_CHECKING:
+        target_id: str
     revision = models.PositiveBigIntegerField(
         editable=False,
         validators=[
@@ -1730,6 +1735,8 @@ class RayTargetAttestationRevision(models.Model):
         related_name="attestation_revisions",
         editable=False,
     )
+    if TYPE_CHECKING:
+        policy_id: int
     revision = models.PositiveBigIntegerField(
         editable=False,
         validators=[
@@ -1827,6 +1834,9 @@ class RayWorkerTargetCapability(models.Model):
         related_name="ray_target_capabilities",
         editable=False,
     )
+    if TYPE_CHECKING:
+        lease_id: str
+        target_id: str
     lease_hostname = models.CharField(max_length=255, editable=False)
     lease_pid = models.PositiveIntegerField(
         editable=False,
@@ -1998,6 +2008,9 @@ class RayTaskTargetBinding(models.Model):
         editable=False,
         help_text="Immutable Ray target policy revision selected for this task",
     )
+    if TYPE_CHECKING:
+        execution_id: int
+        target_policy_id: int
     schema_version = models.PositiveSmallIntegerField(
         default=RAY_TASK_TARGET_BINDING_SCHEMA_VERSION,
         db_default=RAY_TASK_TARGET_BINDING_SCHEMA_VERSION,
@@ -2053,6 +2066,8 @@ class RayTargetRouteRevision(models.Model):
         related_name="revisions",
         editable=False,
     )
+    if TYPE_CHECKING:
+        route_id: str
     revision = models.PositiveBigIntegerField(
         editable=False,
         validators=[
@@ -2111,6 +2126,9 @@ class RayTaskTargetRouteSelection(models.Model):
         editable=False,
         help_text="Exact immutable backend-route revision selected for this binding",
     )
+    if TYPE_CHECKING:
+        binding_id: int
+        route_revision_id: int
     schema_version = models.PositiveSmallIntegerField(
         default=RAY_TASK_TARGET_ROUTE_SELECTION_SCHEMA_VERSION,
         db_default=RAY_TASK_TARGET_ROUTE_SELECTION_SCHEMA_VERSION,
@@ -2156,6 +2174,8 @@ class RayTaskTargetExecutionEvidence(models.Model):
         related_name="ray_target_execution_evidence",
         editable=False,
     )
+    if TYPE_CHECKING:
+        execution_id: int
     task_id = models.CharField(
         max_length=255,
         editable=False,
@@ -2379,6 +2399,8 @@ class RayTaskTargetExecutionOutcome(models.Model):
         primary_key=True,
         editable=False,
     )
+    if TYPE_CHECKING:
+        evidence_id: int
     status = models.CharField(
         max_length=24,
         choices=RayTaskTargetExecutionOutcomeStatus.choices,
