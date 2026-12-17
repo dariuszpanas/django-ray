@@ -11,7 +11,7 @@
 .PHONY: docs-build docs-build-strict docs-serve workflow-check spelling-check
 .PHONY: linux-test-catalogue linux-test-stage linux-test-aggregate
 .PHONY: repository-check pre-push-check workflow-lint
-.PHONY: pyrn-doctor pyrn-plan test-pyrn test-pyrn-tia test-pyrn-cov pyrn-daemon-start pyrn-daemon-stop pyrn-daemon-status
+.PHONY: pyrn-doctor pyrn-plan pyrn-qualify test-pyrn test-pyrn-tia test-pyrn-cov pyrn-daemon-start pyrn-daemon-stop pyrn-daemon-status
 
 # Include optional modules (comment out if not needed)
 -include mk/docker.mk
@@ -129,7 +129,7 @@ audit-dependencies:
 	python scripts/audit_runtime_dependencies.py
 
 # Primary test runner; override PYRN=pyrn to use a global installation.
-PYRN ?= uvx --isolated pyrn==0.6.0
+PYRN ?= uvx --isolated pyrn==0.8.1
 
 # Run all tests with pyrn
 test:
@@ -149,12 +149,16 @@ pyrn-doctor:
 pyrn-plan:
 	$(PYRN) plan --repo . --base "$(COMMIT_BASE)" --tier strict --metrics-kv
 
+pyrn-qualify:
+	python scripts/require_linux.py
+	$(PYRN) qualify --repo . -w auto -- -m "not real_ray and not live_cluster and not postgresql"
+
 test-pyrn:
 	$(PYRN) run --repo . -w auto --metrics-kv \
 		-m "not real_ray and not live_cluster and not postgresql"
 
 test-pyrn-tia:
-	$(PYRN) run --repo . --tia --base "$(COMMIT_BASE)" --cache --role agent --tier strict \
+	$(PYRN) run --repo . --tia --base "$(COMMIT_BASE)" --role agent --tier strict \
 		-w auto --metrics-kv \
 		-m "not real_ray and not live_cluster and not postgresql"
 
@@ -384,6 +388,7 @@ help:
 	@echo "  test-pyrn-cov  - Run default-resource tests with pyrn sysmon coverage"
 	@echo "  pyrn-doctor    - Check local pyrn runner configuration"
 	@echo "  pyrn-plan      - Preview pyrn TIA test plan against COMMIT_BASE"
+	@echo "  pyrn-qualify   - Compare native pytest against pyrn on the portable subset"
 	@echo "  pyrn-daemon-start - Start the local pyrn background daemon"
 	@echo "  pyrn-daemon-stop  - Stop the local pyrn background daemon"
 	@echo "  pyrn-daemon-status - Check local pyrn background daemon status"

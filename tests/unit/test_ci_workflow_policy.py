@@ -745,7 +745,7 @@ def test_supported_python_matrix_keeps_visible_interpreter_boundaries() -> None:
     assert matrix == {"python-version": ["3.12", "3.13", "3.14"]}
     portable = steps["Run portable tests with pyrn"]
     assert "if" not in portable
-    assert portable["uses"] == "dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621"
+    assert portable["uses"] == "dariuszpanas/pyrn@a429b23abee2b7ec3e5c3f2f664c793879272d55"
     assert portable["with"]["command"] == "run"
     assert portable["with"]["workers"] == "4"
     assert portable["with"]["role"] == "verify"
@@ -772,6 +772,7 @@ def test_supported_python_matrix_keeps_visible_interpreter_boundaries() -> None:
         "${{ (matrix.python-version != '3.13' || github.event_name != 'pull_request') "
         "&& '0' || '' }}"
     )
+    assert "fail-on-empty" not in portable["with"]
     assert (
         portable["with"]["markers"]
         == "not live_cluster and not real_ray and not tooling and (not postgresql or sqlite_compatible)"
@@ -816,7 +817,7 @@ def test_supported_python_matrix_keeps_visible_interpreter_boundaries() -> None:
     assert "continue-on-error" not in debugger
     assert smoke["timeout-minutes"] == "2"
     assert smoke["env"]["DJANGO_RAY_REQUIRE_NATIVE_DEBUGGER"] == "1"
-    assert smoke["uses"] == "dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621"
+    assert smoke["uses"] == "dariuszpanas/pyrn@a429b23abee2b7ec3e5c3f2f664c793879272d55"
     assert smoke["with"]["command"] == "run"
     assert smoke["with"]["workers"] == "1"
     assert smoke["with"]["tier"] == "full"
@@ -920,24 +921,24 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
     assert testproject["if"] == "github.event_name != 'pull_request_target'"
     assert testproject["env"]["DJANGO_RAY_REQUIRE_KUSTOMIZE_PROBE_TESTS"] == "1"
     steps = {step.get("name"): step for step in testproject["steps"]}
-    restore = steps["Restore pyrn CAS cache"]
-    assert restore["if"] == "github.event_name == 'pull_request'"
-    assert restore["uses"] == "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+    assert "Restore pyrn CAS cache" not in steps
+    assert "Save pyrn CAS cache" not in steps
     tooling = steps["Run tooling tests with pyrn"]
-    assert tooling["uses"] == "dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621"
+    assert tooling["uses"] == "dariuszpanas/pyrn@a429b23abee2b7ec3e5c3f2f664c793879272d55"
     assert tooling["with"]["tier"] == (
         "${{ github.event_name == 'pull_request' && 'strict' || 'full' }}"
     )
     assert tooling["with"]["tia"] == "${{ github.event_name == 'pull_request' }}"
-    assert tooling["with"]["cache"] == "true"
-    assert tooling["with"]["cache-dir"] == "${{ runner.temp }}/pyrn-cache"
+    assert tooling["with"]["cache"] == "false"
+    assert "cache-dir" not in tooling["with"]
+    assert "fail-on-empty" not in tooling["with"]
     assert tooling["with"]["extra-args"] == "-p no:locust"
     assert (
         tooling["with"]["markers"]
         == "tooling and not repo_policy and not live_cluster and not real_ray and (not postgresql or sqlite_compatible)"
     )
     repo_policy = steps["Run repo-policy tests without TIA or cache"]
-    assert repo_policy["uses"] == "dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621"
+    assert repo_policy["uses"] == "dariuszpanas/pyrn@a429b23abee2b7ec3e5c3f2f664c793879272d55"
     assert repo_policy["with"]["tier"] == "full"
     assert repo_policy["with"]["tia"] == "false"
     assert repo_policy["with"]["cache"] == "false"
@@ -945,23 +946,28 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
         repo_policy["with"]["markers"]
         == "repo_policy and not live_cluster and not real_ray and (not postgresql or sqlite_compatible)"
     )
-    save = steps["Save pyrn CAS cache"]
-    assert save["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    assert save["uses"] == "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
     deps_steps = {step.get("name"): step for step in jobs["dependency-compatibility"]["steps"]}
     assert "git checkout -- uv.lock" in deps_steps["Resolve and install latest dependencies"]["run"]
+    assert "pyrn-env-marker" in deps_steps["Fingerprint resolved environment"]["run"]
+    env_check = deps_steps["Check dependency environment marker"]
+    assert env_check["if"] == "github.event_name == 'pull_request'"
+    assert env_check["uses"] == "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+    assert env_check["with"]["path"] == "${{ runner.temp }}/pyrn-env-marker"
+    assert env_check["with"]["lookup-only"] == "true"
     deps_run = deps_steps["Run tests"]
-    assert deps_run["uses"] == "dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621"
-    assert deps_run["with"]["cache"] == "true"
-    assert deps_run["with"]["cache-dir"] == "${{ runner.temp }}/pyrn-cache"
+    assert deps_run["uses"] == "dariuszpanas/pyrn@a429b23abee2b7ec3e5c3f2f664c793879272d55"
+    assert deps_run["with"]["cache"] == "false"
+    assert "cache-dir" not in deps_run["with"]
+    assert "fail-on-empty" not in deps_run["with"]
     assert deps_run["with"]["extra-args"] == "-p no:locust"
     assert deps_run["with"]["tia"] == (
         "${{ github.event_name == 'pull_request' "
-        "&& steps.restore-pyrn-cache.outputs.cache-matched-key != '' }}"
+        "&& steps.restore-env-marker.outputs.cache-matched-key != '' }}"
     )
-    assert deps_steps["Save pyrn CAS cache"]["if"] == (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    )
+    env_save = deps_steps["Save dependency environment marker"]
+    assert env_save["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert env_save["uses"] == "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+    assert env_save["with"]["path"] == "${{ runner.temp }}/pyrn-env-marker"
     assert steps["Validate sample project"] == {
         "name": "Validate sample project",
         "run": "uv run make test-testproject",
@@ -974,7 +980,7 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
         "name": "Verify bounded single-worker recycle mechanism",
         "timeout-minutes": "2",
         "env": {"REQUIRE_HTTP_RECYCLE_PROOF": "1"},
-        "uses": "dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621",
+        "uses": "dariuszpanas/pyrn@a429b23abee2b7ec3e5c3f2f664c793879272d55",
         "with": {
             "command": "run",
             "repo": ".",
@@ -994,7 +1000,7 @@ def test_proven_external_test_jobs_remain_separate_and_visible() -> None:
     pg_steps = {step.get("name"): step for step in postgresql["steps"]}
     pg_run_step = pg_steps["Run PostgreSQL coordination and polling tests"]
     assert pg_run_step["env"] == {"COVERAGE_CORE": "sysmon"}
-    assert pg_run_step["uses"] == "dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621"
+    assert pg_run_step["uses"] == "dariuszpanas/pyrn@a429b23abee2b7ec3e5c3f2f664c793879272d55"
     assert pg_run_step["with"]["command"] == "run"
     assert pg_run_step["with"]["workers"] == "1"
     assert pg_run_step["with"]["tier"] == "full"
@@ -1134,7 +1140,7 @@ def test_live_cluster_scenarios_are_process_isolated_bounded_and_visible() -> No
         < pyrn_setup_index
         < scenario_index
     )
-    assert pyrn_setup_step["uses"] == "dariuszpanas/pyrn@d36b0fceb2bd60500974a48d4d53ff4f244cc621"
+    assert pyrn_setup_step["uses"] == "dariuszpanas/pyrn@a429b23abee2b7ec3e5c3f2f664c793879272d55"
     assert pyrn_setup_step["with"] == {
         "command": "doctor",
         "repo": ".",
@@ -1702,16 +1708,34 @@ def test_workflows_pin_explicit_setup_uv_and_align_makefile_pyrn_version() -> No
     )
     assert makefile_pyrn_match is not None
     assert ci_pyrn_versions == {makefile_pyrn_match.group(1)}
-    prefix = f"pyrn-cas-{makefile_pyrn_match.group(1)}-"
+    prefix = f"pyrn-env-{makefile_pyrn_match.group(1)}-"
     jobs = _jobs()
-    for job in ("testproject", "dependency-compatibility"):
-        steps = {step.get("name"): step for step in jobs[job]["steps"]}
-        restore = steps["Restore pyrn CAS cache"]["with"]
-        assert restore["key"].startswith(prefix)
-        assert restore["restore-keys"].splitlines() == [
-            restore["key"].removesuffix("${{ github.sha }}")
-        ]
-        assert steps["Save pyrn CAS cache"]["with"]["key"] == restore["key"]
+    dep_steps = {step.get("name"): step for step in jobs["dependency-compatibility"]["steps"]}
+    restore = dep_steps["Check dependency environment marker"]["with"]
+    assert restore["key"].startswith(prefix)
+    assert restore["restore-keys"].splitlines() == [
+        restore["key"].removesuffix("${{ github.sha }}")
+    ]
+    assert dep_steps["Save dependency environment marker"]["with"]["key"] == restore["key"]
+    for job_name, job in jobs.items():
+        for step in job.get("steps", []):
+            if not isinstance(step, dict):
+                continue
+            if str(step.get("uses", "")).startswith("dariuszpanas/pyrn@"):
+                assert step.get("with", {}).get("cache", "false") != "true", (
+                    job_name,
+                    step.get("name"),
+                )
+
+    pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dev_deps = pyproject["dependency-groups"]["dev"]
+    assert "pytest>=8.4.0" in dev_deps
+    min_install = next(
+        step["run"]
+        for step in jobs["dependency-compatibility"]["steps"]
+        if isinstance(step, dict) and step.get("name") == "Install minimum supported dependencies"
+    )
+    assert '"pytest==8.4.0"' in min_install
 
 
 def test_pyrn_config_declares_external_resource_serial_and_taint_contracts() -> None:

@@ -923,7 +923,7 @@ dev = [
     { name = "locust", specifier = ">=2.43" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.1" },
     { name = "pip-audit", specifier = "==2.10.1" },
-    { name = "pytest", specifier = ">=8.3.3" },
+    { name = "pytest", specifier = ">=8.4.0" },
     { name = "pytest-cov", specifier = ">=4.0" },
     { name = "pytest-django", specifier = ">=4.7" },
     { name = "pytest-xdist", specifier = "==3.8.0" },

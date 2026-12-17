@@ -22,9 +22,16 @@ class _CollectedItem:
     nodeid: str = "tests/example.py::test_external_runtime"
     fixturenames: list[str] = field(default_factory=list)
     markers: set[str] = field(default_factory=set)
+    path: Path | None = None
 
     def get_closest_marker(self, name: str) -> object | None:
         return object() if name in self.markers else None
+
+    def add_marker(self, marker: object) -> None:
+        name = getattr(marker, "name", marker)
+        if not isinstance(name, str):
+            raise TypeError(f"unexpected marker object: {marker!r}")
+        self.markers.add(name)
 
 
 @dataclass
@@ -326,6 +333,31 @@ def test_external_resource_guard_is_tryfirst() -> None:
     hook_options = conftest.pytest_collection_modifyitems.pytest_impl
 
     assert hook_options["tryfirst"] is True
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "initial_markers", "expected_markers"),
+    [
+        ("tests/unit/test_check_commits.py", set(), {"tooling"}),
+        ("tests/unit/test_ci_workflow_policy.py", set(), {"tooling", "repo_policy"}),
+        ("tests/unit/test_ci_workflow_policy.py", {"postgresql"}, {"postgresql"}),
+        ("tests/unit/test_admin_dashboard.py", set(), set()),
+    ],
+)
+def test_lane_markers_attach_during_item_collection(
+    rel_path: str,
+    initial_markers: set[str],
+    expected_markers: set[str],
+) -> None:
+    item = _CollectedItem(
+        nodeid=f"{rel_path}::test_case",
+        markers=set(initial_markers),
+        path=Path(rel_path),
+    )
+
+    conftest.pytest_itemcollected(item)  # type: ignore[arg-type]
+
+    assert item.markers == expected_markers
 
 
 def test_real_ray_ownership_hook_runs_after_final_deselection() -> None:

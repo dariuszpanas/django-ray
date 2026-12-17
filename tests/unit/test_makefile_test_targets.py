@@ -73,6 +73,39 @@ def test_postgres_target_uses_marker_driven_discovery_for_all_pg_tests() -> None
         assert "pytest.mark.postgresql" in (ROOT / migration_test).read_text(encoding="utf-8")
 
 
+def _single_target_lines(makefile: str, target: str) -> list[str]:
+    body = re.split(rf"^{re.escape(target)}:\n", makefile, maxsplit=1, flags=re.MULTILINE)[1]
+    lines: list[str] = []
+    for line in body.splitlines():
+        if not line.startswith("\t"):
+            break
+        lines.append(line)
+    return lines
+
+
+def test_pyrn_tia_and_qualify_targets_match_pyrn_081_contract() -> None:
+    makefile = MAKEFILE.read_text(encoding="utf-8")
+    phony_targets = {
+        target
+        for line in makefile.splitlines()
+        if line.startswith(".PHONY:")
+        for target in line.split()[1:]
+    }
+    tia_lines = _single_target_lines(makefile, "test-pyrn-tia")
+    qualify_lines = _single_target_lines(makefile, "pyrn-qualify")
+
+    assert "pyrn-qualify" in phony_targets
+    assert tia_lines == [
+        '\t$(PYRN) run --repo . --tia --base "$(COMMIT_BASE)" --role agent --tier strict \\',
+        "\t\t-w auto --metrics-kv \\",
+        '\t\t-m "not real_ray and not live_cluster and not postgresql"',
+    ]
+    assert qualify_lines == [
+        "\tpython scripts/require_linux.py",
+        '\t$(PYRN) qualify --repo . -w auto -- -m "not real_ray and not live_cluster and not postgresql"',
+    ]
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -85,6 +118,7 @@ def test_postgres_target_uses_marker_driven_discovery_for_all_pg_tests() -> None
         "test-postgres",
         "test-testproject",
         "coverage-debt",
+        "pyrn-qualify",
     ],
 )
 def test_heavy_targets_reject_non_linux_before_launching_work(target: str) -> None:

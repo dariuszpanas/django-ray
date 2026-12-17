@@ -89,7 +89,7 @@ dev = [
     "whitenoise>=6.6",
     "ruff>=0.14.13",
     "ty>=0.0.102",
-    "pytest>=8.3.3",
+    "pytest>=8.4.0",
     "pytest-django>=4.7",
     "pytest-cov>=4.0",
     "pytest-xdist==3.8.0",
