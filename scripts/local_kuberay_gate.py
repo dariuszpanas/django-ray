@@ -9006,8 +9006,8 @@ print(json.dumps({{
         except (TypeError, ValueError, RecursionError):
             parsed = None
         if isinstance(parsed, Mapping):
-            for field in ("nonce", "ciphertext"):
-                protected = parsed.get(field)
+            for envelope_field in ("nonce", "ciphertext"):
+                protected = parsed.get(envelope_field)
                 if isinstance(protected, str) and protected:
                     self._register_runtime_env_protected_value(protected)
 

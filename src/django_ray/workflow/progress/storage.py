@@ -4703,8 +4703,8 @@ def persist_workflow_progress_publication(
         run_storage.detail_encoded_bytes = detail_encoded
         run_storage.detail_decoded_bytes = detail_decoded
         run_storage.detail_event_count = detail_events
-        for state, field in _DETAIL_STATE_AGGREGATE_FIELDS.items():
-            setattr(run_storage, field, detail_state_counts[state])
+        for state, aggregate_field in _DETAIL_STATE_AGGREGATE_FIELDS.items():
+            setattr(run_storage, aggregate_field, detail_state_counts[state])
         run_storage.detail_truncated_count = detail_truncated
         run_storage.detail_truncation_reasons = _encode_truncation_reasons(detail_storage_reasons)
         run_storage.detail_retention_days = normalized_summary["retention"]["detail_days"]
