@@ -633,14 +633,16 @@ class TestObservabilityAuthTokenIntegration:
 class TestWorkerAuthHardeningAndDiagnostics:
     """Verify non-burning Ray Job auth handoff, backoff, and Ray Core/Client diagnostics."""
 
+    @pytest.mark.parametrize("use_cli", [False, True], ids=["settings", "cli"])
     def test_ray_job_worker_defers_and_backs_off_without_burning_attempts(
         self,
         settings: Any,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
+        use_cli: bool,
     ) -> None:
         settings.DJANGO_RAY = {
-            "RUNNER": "ray_job",
+            "RUNNER": "ray_core" if use_cli else "ray_job",
             "RAY_ADDRESS": "http://127.0.0.1:8265",
             "MAX_TASK_ATTEMPTS": 3,
             "INPUT_STORAGE_BACKEND": "filesystem",
@@ -648,9 +650,20 @@ class TestWorkerAuthHardeningAndDiagnostics:
         }
         out = io.StringIO()
         cmd = Command(stdout=out, stderr=io.StringIO())
-        cmd.execution_mode = "ray_job"
-        cmd.ray_job_mode = True
-        cmd._create_lease("default")
+        now = 100.0
+        monkeypatch.setattr(
+            "django_ray.management.commands.django_ray_worker.time",
+            SimpleNamespace(monotonic=lambda: now, time=lambda: now),
+        )
+        monkeypatch.setattr(ray_job_module, "_RUNTIME_TRUSTED_RAY_ADDRESSES", set())
+        monkeypatch.setattr(cmd, "setup_signal_handlers", lambda: None)
+        monkeypatch.setattr(cmd, "_initialize_ray_execution", lambda: None)
+        monkeypatch.setattr(cmd, "run_loop", lambda **kwargs: None)
+        monkeypatch.setattr(cmd, "shutdown", lambda: None)
+        parser = cmd.create_parser("django", "django_ray_worker")
+        cmd.handle(**vars(parser.parse_args(["--ray-job"] if use_cli else [])))
+        assert cmd._active_worker_family() == "ray_job"
+        initial_delay = cmd._ray_job_auth_backoff_delay
 
         task1 = RayTaskExecution.objects.create(
             task_id="auth-no-burn-1",
@@ -680,7 +693,7 @@ class TestWorkerAuthHardeningAndDiagnostics:
         def fake_submit_durable(self: Any, **_kw: Any) -> Any:
             nonlocal submit_calls
             submit_calls += 1
-            raise _ray_auth_error(403)
+            raise _http_error(403)
 
         monkeypatch.setattr(RayJobRunner, "submit_durable", fake_submit_durable)
 
@@ -689,6 +702,8 @@ class TestWorkerAuthHardeningAndDiagnostics:
         assert claimed == 2
         assert submit_calls == 1
         assert cmd._is_ray_job_auth_claim_ready() is False
+        assert cmd._ray_job_auth_backoff_until == now + initial_delay
+        assert cmd._ray_job_auth_backoff_delay > initial_delay
 
         for task in (task1, task2):
             task.refresh_from_db()
@@ -703,12 +718,21 @@ class TestWorkerAuthHardeningAndDiagnostics:
         assert "HTTP 403" in rendered
         assert "[REDACTED]" not in rendered
 
-        # Subsequent claim attempt while backed off claims 0 tasks and makes 0 Ray calls.
+        # Queue deadlines still apply while submissions are paused.
+        RayTaskExecution.objects.filter(pk=task2.pk).update(queue_deadline_at=datetime.now(UTC))
+        cmd.expiry_sweep_interval = 1.0
+        now += 1.0
+        assert cmd.claim_and_process_tasks(["default"], concurrency=2) == 1
+        task2.refresh_from_db()
+        assert task2.state == TaskState.EXPIRED
+        now = cmd._ray_job_auth_backoff_until - 0.01
         assert cmd.claim_and_process_tasks(["default"], concurrency=2) == 0
         assert submit_calls == 1
+        task1.refresh_from_db()
+        assert task1.execution_generation == 2
 
-        # Once backoff resets (e.g. token rotated and backoff elapsed), submission succeeds and resets delay.
-        cmd._reset_ray_job_auth_backoff()
+        # The first successful submission at the deadline resets the exponential delay.
+        now = cmd._ray_job_auth_backoff_until
         assert cmd._is_ray_job_auth_claim_ready() is True
 
         def fake_submit_ok(self: Any, task_execution: Any, **_kw: Any) -> SubmissionHandle:
@@ -719,6 +743,9 @@ class TestWorkerAuthHardeningAndDiagnostics:
         task1.refresh_from_db()
         assert task1.state == TaskState.RUNNING
         assert task1.ray_job_id is not None
+        assert task1.attempt_number == 1
+        assert cmd._ray_job_auth_backoff_until == 0.0
+        assert cmd._ray_job_auth_backoff_delay == initial_delay
 
     def test_pooled_submit_auth_error_hands_off_and_stub_falls_back_to_clean_diagnostic(
         self,
@@ -740,8 +767,7 @@ class TestWorkerAuthHardeningAndDiagnostics:
         }
         out = io.StringIO()
         cmd = Command(stdout=out, stderr=io.StringIO())
-        cmd.execution_mode = "ray_job"
-        cmd.ray_job_mode = True
+        cmd.execution_mode, _ = cmd._get_default_execution_mode(settings.DJANGO_RAY)
         cmd._create_lease("default")
 
         task = RayTaskExecution.objects.create(

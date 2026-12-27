@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Honor Ray Job submission backoff for both `--ray-job` and the configured
+  `ray_job` runner. After an authentication rejection the worker returns
+  unsubmitted tasks to the queue and pauses new claims until the deadline.
 - Retry filesystem result path resolution on Windows when a concurrent
   first write leaves the extended path prefix in the result. The resolved
   path must still be inside the configured storage root.

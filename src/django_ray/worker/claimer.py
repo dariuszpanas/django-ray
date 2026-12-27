@@ -1093,9 +1093,10 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
         command._request_shutdown_for_lease_loss("worker lease was never acquired")
         return 0
 
+    worker_family = command._active_worker_family()
     queues = command._enforce_queue_affinity(
         queues,
-        worker_family=command._active_worker_family(),
+        worker_family=worker_family,
         allow_filter=False,
     )
 
@@ -1109,7 +1110,7 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
     )
     is_ray_job_auth_ready = getattr(command, "_is_ray_job_auth_claim_ready", None)
     ray_job_claim_ready = (
-        command.execution_mode != "ray_job"
+        worker_family != "ray_job"
         or not callable(is_ray_job_auth_ready)
         or bool(is_ray_job_auth_ready())
     )
@@ -1245,7 +1246,7 @@ def claim_and_process_tasks(command: Any, queues: Sequence[str], concurrency: in
     for index, task in enumerate(tasks):
         ray_job_paused = (
             index > 0
-            and command.execution_mode == "ray_job"
+            and worker_family == "ray_job"
             and callable(is_ray_job_auth_ready)
             and not bool(is_ray_job_auth_ready())
         )
