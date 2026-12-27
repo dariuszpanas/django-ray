@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Isolate oversized S3 and GCS executor results from deletion of older,
+  identical results. Upgrade all readers before resuming cloud uploads.
+  See [cloud result keys](reference/result-storage.md#cloud-result-keys)
+  for storage costs, retention and rollback.
 - Honor Ray Job submission backoff for both `--ray-job` and the configured
   `ray_job` runner. After an authentication rejection the worker returns
   unsubmitted tasks to the queue and pauses new claims until the deadline.

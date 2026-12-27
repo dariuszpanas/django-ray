@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import errno
 import hashlib
 import importlib
@@ -9,6 +10,7 @@ import os
 import re
 import stat
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -43,12 +45,14 @@ from django_ray._blob_storage import (
 _REFERENCE_MAX_LENGTH = 500
 _MAX_REFERENCE_BYTE_COUNT = 9_223_372_036_854_775_807
 _DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
+_PUBLICATION_KEY = re.compile(r"(?:^|/)v2/([A-Za-z0-9_-]{64})\.json\Z")
 _BYTE_COUNT_PATTERN = re.compile(r"0|[1-9][0-9]*")
 _AUTHORITY_PATTERN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?")
 _FILESYSTEM_TEMP_ATTEMPTS = 3
 _FILESYSTEM_LOCK_ATTEMPTS = 100
 _FILESYSTEM_LOCK_WAIT_SECONDS = 0.01
 _OBJECT_WRITE_ATTEMPTS = 3
+_PUBLICATION_CHECK_ATTEMPTS = 3
 _DEFAULT_RESULT_S3_PREFIX = "django-ray/results"
 _DEFAULT_RESULT_GCS_PREFIX = "django-ray/results"
 _DEFAULT_INPUT_S3_PREFIX = "django-ray/inputs"
@@ -139,6 +143,7 @@ class _ResultReference:
     authority: str
     object_key_candidates: tuple[str, ...] = ()
     relative_path: str | None = None
+    publication_id: bytes | None = None
 
 
 def _invalid_reference() -> ResultStorageError:
@@ -181,9 +186,17 @@ def _canonical_authority(authority: str) -> str:
     return authority
 
 
-def _build_object_key(prefix: str, digest: str) -> str:
+def _build_object_key(prefix: str, digest: str, *, publication_id: bytes | None = None) -> str:
     clean_prefix = _canonical_object_prefix(prefix)
-    suffix = f"{digest[:2]}/{digest[2:4]}/{digest}.json"
+    if publication_id is None:
+        suffix = f"{digest[:2]}/{digest[2:4]}/{digest}.json"
+    else:
+        # 48 bytes encode to exactly 64 URL-safe characters without padding.
+        # The suffix fits every prefix admitted for the original digest keys.
+        if len(publication_id) != 16:
+            raise _invalid_reference()
+        token = base64.urlsafe_b64encode(bytes.fromhex(digest) + publication_id).decode("ascii")
+        suffix = f"v2/{token}.json"
     if not clean_prefix:
         return suffix
     return f"{clean_prefix}/{suffix}"
@@ -250,6 +263,16 @@ def _object_key_digest(object_key: str) -> str | None:
     ]:
         return None
     return digest
+
+
+def _parse_payload_reference(
+    reference: str, *, allow_encoding_legacy: bool = False
+) -> _ResultReference:
+    """Inputs and Job requests only use the original shared digest layout."""
+    metadata = _parse_result_reference(reference, allow_encoding_legacy=allow_encoding_legacy)
+    if metadata.publication_id is not None:
+        raise _invalid_reference()
+    return metadata
 
 
 def _parse_result_reference(
@@ -323,6 +346,24 @@ def _parse_result_reference(
     candidates: list[str] = []
     canonical_key = _decoded_canonical_object_key(encoded_or_legacy_key)
     if canonical_key is not None:
+        # Publication keys have no legacy raw spelling. Require an exact round trip,
+        # including the scheme and delimiters that urlsplit may have normalized.
+        publication = _PUBLICATION_KEY.search(canonical_key)
+        if publication is not None:
+            if (
+                reference
+                != f"{parsed.scheme}://{parsed.netloc}/{encoded_or_legacy_key}?bytes={raw_size}"
+            ):
+                raise _invalid_reference()
+            raw = base64.urlsafe_b64decode(publication[1])
+            return _ResultReference(
+                scheme=parsed.scheme,
+                digest=raw[:32].hex(),
+                size_bytes=size_bytes,
+                authority=parsed.netloc,
+                object_key_candidates=(canonical_key,),
+                publication_id=raw[32:],
+            )
         candidates.append(canonical_key)
     # django-ray 0.2 and 0.3 interpolated configured keys into references
     # without percent-encoding. Keep that encoding-only compatibility path;
@@ -843,7 +884,9 @@ def _validate_object_reference(
     prefix: str,
 ) -> tuple[str, str]:
     canonical_bucket = _canonical_authority(bucket)
-    expected_key = _build_object_key(prefix, metadata.digest)
+    expected_key = _build_object_key(
+        prefix, metadata.digest, publication_id=metadata.publication_id
+    )
     if (
         metadata.scheme != scheme
         or metadata.authority != canonical_bucket
@@ -945,7 +988,7 @@ def result_reference_aliases(
     except ResultStorageError:
         return frozenset(aliases)
 
-    if metadata.scheme not in {"s3", "gs"}:
+    if metadata.scheme not in {"s3", "gs"} or metadata.publication_id is not None:
         return frozenset(aliases)
 
     resolved_config = config
@@ -1031,12 +1074,12 @@ class S3ResultStorage:
             import_module_fn=importlib.import_module,
         )
 
-    def store(self, *, serialized_result: str) -> str:
-        return self.store_payload(serialized_payload=serialized_result)
-
     def store_payload(self, *, serialized_payload: str) -> str:
-        payload, digest, payload_size = _build_digest_and_bytes(serialized_payload)
-        key = _build_object_key(self.prefix, digest)
+        return self.store(serialized_result=serialized_payload)
+
+    def store(self, *, serialized_result: str, publication_id: bytes | None = None) -> str:
+        payload, digest, payload_size = _build_digest_and_bytes(serialized_result)
+        key = _build_object_key(self.prefix, digest, publication_id=publication_id)
         reference = _object_reference(
             scheme="s3",
             bucket=self.bucket,
@@ -1325,12 +1368,12 @@ class GCSResultStorage:
             return
         self.client = get_or_create_gcs_client(import_module_fn=importlib.import_module)
 
-    def store(self, *, serialized_result: str) -> str:
-        return self.store_payload(serialized_payload=serialized_result)
-
     def store_payload(self, *, serialized_payload: str) -> str:
-        payload, digest, payload_size = _build_digest_and_bytes(serialized_payload)
-        key = _build_object_key(self.prefix, digest)
+        return self.store(serialized_result=serialized_payload)
+
+    def store(self, *, serialized_result: str, publication_id: bytes | None = None) -> str:
+        payload, digest, payload_size = _build_digest_and_bytes(serialized_result)
+        key = _build_object_key(self.prefix, digest, publication_id=publication_id)
         reference = _object_reference(
             scheme="gs",
             bucket=self.bucket,
@@ -1832,6 +1875,40 @@ def delete_result_reference(
         ignore_missing=ignore_missing,
     )
     return outcome.deleted
+
+
+def _verify_cloud_publication(
+    reference: str, metadata: _ResultReference, *, deadline: float
+) -> None:
+    """Read metadata only. A late SDK response must not start another retry."""
+    backend = get_result_storage_backend_for_reference(reference)
+    # The resolver verified the configured bucket and the sole canonical key.
+    key = metadata.object_key_candidates[0]
+    for attempt in range(_PUBLICATION_CHECK_ATTEMPTS):
+        if time.monotonic() >= deadline:
+            raise ResultStorageError("Executor result metadata check timed out")
+        try:
+            if isinstance(backend, S3ResultStorage):
+                exists, _ = backend._head_verified_metadata(
+                    metadata=metadata, bucket=metadata.authority, key=key
+                )
+                if exists:
+                    return
+            elif isinstance(backend, GCSResultStorage):
+                blob, _ = backend._reload_verified_blob_metadata(
+                    metadata=metadata, bucket=metadata.authority, key=key
+                )
+                if blob is not None:
+                    return
+            break
+        except ResultStorageIntegrityError:
+            raise
+        except ResultStorageError:
+            # Retry only the provider read, never the application task. A
+            # confirmed missing object or invalid size is already definitive.
+            if attempt + 1 == _PUBLICATION_CHECK_ATTEMPTS:
+                raise
+    raise ResultStorageError("Executor result object is missing before publication")
 
 
 def external_result_blob_exists(

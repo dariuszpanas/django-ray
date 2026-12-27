@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import copy
 import sys
+import threading
+import time
 from collections.abc import Generator, Mapping, Sequence
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -239,6 +242,60 @@ def active_queue_task_counts(command: Any, queues: Sequence[str]) -> tuple[int, 
     return queued_count, active_count
 
 
+_PUBLICATION_TIMEOUT_SECONDS = 15.0
+# SDK calls can keep running after a timeout. Bound those stragglers even
+# when an endpoint stops responding for an entire batch of completions.
+_PUBLICATION_READS = threading.BoundedSemaphore(4)
+
+
+def _check_executor_publication(command: Any, reference: str) -> None:
+    """Keep slow cloud metadata reads from consuming the worker's lease."""
+    from django_ray.result_storage import (
+        ResultStorageError,
+        _parse_result_reference,
+        _verify_cloud_publication,
+    )
+
+    if not reference.startswith(("s3://", "gs://")):
+        return
+    metadata = _parse_result_reference(reference, allow_encoding_legacy=True)
+    if metadata.publication_id is None:
+        return  # Historical digest locators retain offline validation.
+
+    lease_seconds = float(command._lease_policy_seconds or 60)
+    if time.monotonic() - command._last_successful_heartbeat_monotonic >= lease_seconds / 3:
+        if not command._update_lease_heartbeat():
+            raise ResultStorageError("Cannot renew worker lease before publication")
+    deadline = time.monotonic() + min(_PUBLICATION_TIMEOUT_SECONDS, lease_seconds / 3)
+    outcome: Future[None] = Future()
+
+    def read_metadata() -> None:
+        # Only the manager thread holds the reference fence and touches
+        # Django rows. A late response cannot change the terminal decision.
+        try:
+            _verify_cloud_publication(reference, metadata, deadline=deadline)
+        except BaseException as error:
+            outcome.set_exception(error)
+        else:
+            outcome.set_result(None)
+        finally:
+            _PUBLICATION_READS.release()
+
+    if not _PUBLICATION_READS.acquire(blocking=False):
+        raise ResultStorageError("Too many pending result metadata checks")
+    try:
+        threading.Thread(target=read_metadata, name="django-ray-result-check", daemon=True).start()
+    except BaseException:
+        _PUBLICATION_READS.release()
+        raise
+    try:
+        outcome.result(timeout=max(0.0, deadline - time.monotonic()))
+    except TimeoutError:
+        raise ResultStorageError("Executor result metadata check timed out") from None
+    if time.monotonic() >= deadline:
+        raise ResultStorageError("Executor result metadata check timed out")
+
+
 @contextmanager
 def fenced_external_result_persistence(
     command: Any,
@@ -257,6 +314,7 @@ def fenced_external_result_persistence(
     after commit on SQLite. When ``reverify_and_restore=True``, verifies the
     external blob still exists inside the fence and restores it if a concurrent
     retention purge evicted an aged/deduplicated object prior to fence entry.
+    An executor-only cloud receipt is verified without attempting restoration.
     """
     from django_ray.lifecycle import result_reference_fence
     from django_ray.result_storage import (
@@ -272,9 +330,10 @@ def fenced_external_result_persistence(
     db_alias = getattr(getattr(task, "_state", None), "db", None) or "default"
     with result_reference_fence(result_reference, using=db_alias):
         restore_error: Exception | None = None
-        if reverify_and_restore:
-            try:
-                blob_present = True
+        try:
+            if not reverify_and_restore:
+                _check_executor_publication(command, result_reference)
+            else:
                 try:
                     blob_present = external_result_blob_exists(result_reference)
                 except ResultStorageError:
@@ -284,8 +343,8 @@ def fenced_external_result_persistence(
                     staging.result_data = None
                     staging.result_reference = None
                     command._store_task_result(staging, result_value)
-            except Exception as error:
-                restore_error = error
+        except Exception as error:
+            restore_error = error
         yield restore_error
 
 

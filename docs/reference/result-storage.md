@@ -85,9 +85,8 @@ contract. These checks do not discover orphan objects or authorize result deleti
   `result_reference`.
 - Reference format: `s3://<bucket>/<key>?bytes=<n>`
 
-The key is exactly
-`<configured-prefix>/<digest[0:2]>/<digest[2:4]>/<digest>.json`. The stored
-bucket and prefix must match the reader's current S3 configuration.
+Both [cloud result key layouts](#cloud-result-keys) require the configured S3
+bucket and prefix.
 
 Dependency:
 
@@ -120,9 +119,8 @@ executions, schedule [`django_ray_purge_executions`](cli.md#django_ray_purge_exe
 - Behavior: writes oversized JSON payloads to GCS and stores a pointer in `result_reference`.
 - Reference format: `gs://<bucket>/<key>?bytes=<n>`
 
-The key is exactly
-`<configured-prefix>/<digest[0:2]>/<digest[2:4]>/<digest>.json`. The stored
-bucket and prefix must match the reader's current GCS configuration.
+Both [cloud result key layouts](#cloud-result-keys) require the configured GCS
+bucket and prefix.
 
 Dependency:
 
@@ -137,6 +135,40 @@ replacement therefore fails closed instead of being adopted or removed.
 If you need both cloud backends:
 
 - package extra: `pip install "django-ray[object-storage]"`.
+
+## Cloud result keys
+
+Executors upload large results before the task manager can record the result
+reference. Retention can delete an old object during that interval, even when
+another task just returned identical JSON. Each executor upload now gets its
+own S3 or GCS key. Independent executions can therefore use more storage.
+Retries of the same upload use the same key and verify any existing object.
+
+The configured prefix is followed by one of two exact suffixes.
+
+- Executor uploads use `v2/<token>.json`. The 64-character token is the unpadded
+  URL-safe Base64 encoding of the 32-byte SHA-256 digest followed by a random
+  16-byte publication ID. This layout fits the existing 500-character limit.
+- Historical results and manager-side stores use
+  `<digest[0:2]>/<digest[2:4]>/<digest>.json` with a lowercase hexadecimal digest.
+  Input payloads and Ray Job requests retain their original layout.
+
+Before publishing a new executor reference, the manager checks the object's
+metadata under the reference lock and outside database row locks. Grant the
+manager permission to read object metadata. It retries a failed metadata read
+up to twice within a total wait of 15 seconds or one third of the worker lease,
+whichever is shorter. A timed-out SDK read may finish in the background. It
+cannot publish a result. Each process allows at most four outstanding checks.
+A missing object, invalid size, exhausted check or full read limit fails the
+attempt without replaying application code. Retrieval still verifies the complete digest.
+The execution purge command reclaims both layouts using recorded references.
+An interrupted upload with no recorded reference can leave an untracked object.
+
+**Upgrade and rollback.** Pause producers and scheduled purges, drain active
+work and upgrade all readers, managers, executors and cleanup jobs before
+resuming writes. Existing rows and objects require no migration. Older readers
+cannot load `v2` keys. Before reverting, keep a compatible reader and purger
+until those results expire or restore a coordinated database and storage backup.
 
 ## Configuration Example
 
@@ -201,17 +233,17 @@ def load_raw_result(task_id: str) -> object:
 
 ## Integrity and Authority Contract
 
-Every newly generated reference is a canonical content-addressed locator. The canonical
+Every newly generated reference includes a content digest. The canonical
 validator rejects a reference unless all of these properties hold; runtime readers add
 only the configuration-bound v0.2/v0.3 encoding compatibility described below:
 
-- the scheme, authority, lowercase 64-character SHA-256 digest, and canonical decimal
+- the scheme, authority, SHA-256 digest encoding and canonical decimal
   `bytes` value are exact;
 - the query has only the expected fields, in canonical order, with no duplicates,
   blanks, fragments, user information, ports, traversal, or non-canonical encoding;
 - a filesystem `rel` value is the exact digest-derived path under the configured root;
 - an S3 or GCS authority equals the configured bucket and its decoded object key equals
-  the configured prefix plus the digest-derived suffix.
+  the configured prefix plus one of the two supported cloud result suffixes.
 
 Startup validation applies the same rules to the active writer and to configured
 filesystem, S3, and GCS namespaces retained for historical reads. Object prefixes must

@@ -1077,7 +1077,9 @@ def reconcile_ray_job_task(
 
         assert current is not None
         task.__dict__.update(current.__dict__)
-        if accepted_completion.success:
+        if pre_storage_error is not None:
+            command.stdout.write(command.style.ERROR(f"\nTask {task.pk} result persistence failed"))
+        elif accepted_completion.success:
             command.stdout.write(command.style.SUCCESS(f"\nTask {task.pk} completed"))
         else:
             command.stdout.write(
