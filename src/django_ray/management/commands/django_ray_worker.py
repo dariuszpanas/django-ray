@@ -238,6 +238,7 @@ class Command(BaseCommand):
         self._active_reconciliation_cursor = 0
         self._active_reconciliation_cycle_end = 0
         self._active_reconciliation_pending = False
+        self._reconciliation_due = (True, True)  # Direct calls inspect both scans.
         self.poll_base_interval = 0.1
         self.poll_max_interval = 1.0
         self.polling_policy = self._new_polling_policy()
@@ -1239,8 +1240,10 @@ class Command(BaseCommand):
     ) -> Any:
         return maintenance.maintenance_scan_page(self, kind, queryset, queues, supported_protocols)
 
-    def _maintenance_deadline(self, kind: str, interval: float) -> float:
-        return maintenance.maintenance_deadline(self, kind, interval)
+    def _maintenance_deadline(
+        self, kind: str, interval: float, *, now: float | None = None
+    ) -> float:
+        return maintenance.maintenance_deadline(self, kind, interval, now=now)
 
     def _maintenance_active_workers(self, candidates: Any) -> set[str]:
         return maintenance.maintenance_active_workers(self, candidates)

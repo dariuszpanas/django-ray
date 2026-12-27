@@ -1648,15 +1648,24 @@ def active_reconciliation_page(command: Any) -> list[int]:
     if not command.active_tasks:
         command._active_reconciliation_pending = False
         return []
+    continuing = command._active_reconciliation_pending
     selection = select_active_task_page(
         command.active_tasks,
         cursor=command._active_reconciliation_cursor,
-        cycle_end=command._active_reconciliation_cycle_end,
+        # A retired upper bound can reappear on a later attempt. Only a
+        # continuation belongs to the old window.
+        cycle_end=command._active_reconciliation_cycle_end if continuing else 0,
         page_size=MAINTENANCE_PAGE_SIZE,
         detect_more=True,
     )
     if selection.wrapped:
         command._active_reconciliation_cursor = 0
+        if continuing:
+            # Receipt polling retired the rest of this sweep. Do not
+            # recheck its prefix or include new arrivals on a fast turn.
+            command._active_reconciliation_cycle_end = 0
+            command._active_reconciliation_pending = False
+            return []
         command._active_reconciliation_cycle_end = selection.cycle_end
     command._active_reconciliation_pending = selection.has_more
     return selection.task_ids
@@ -1742,7 +1751,8 @@ def reconcile_tasks(command: Any, queues: Sequence[str] | None = None) -> int:
     runner: RayJobRunner | None = None
     completed_tasks: list[int] = []
     reconciled_task_ids: set[int] = set()
-    original_active_page = command._active_reconciliation_page()
+    active_due, orphan_due = command._reconciliation_due
+    original_active_page = command._active_reconciliation_page() if active_due else []
     eligible_active_pks = [pk for pk in original_active_page if pk in command.active_tasks]
     prefetched_active = _prefetch_active_reconciliation_page(
         command,
@@ -1757,6 +1767,9 @@ def reconcile_tasks(command: Any, queues: Sequence[str] | None = None) -> int:
     try:
         for task_pk in original_active_page:
             if command.shutdown_requested:
+                # A partially visited last page still has an unvisited
+                # suffix even when selection found no subsequent page.
+                command._active_reconciliation_pending = True
                 break
             command._active_reconciliation_cursor = task_pk
             ray_job_id = command.active_tasks.get(task_pk)
@@ -1803,7 +1816,7 @@ def reconcile_tasks(command: Any, queues: Sequence[str] | None = None) -> int:
                     command.style.ERROR(f"\nError reconciling task {task_pk}: {diagnostic}")
                 )
 
-        if command.shutdown_requested:
+        if command.shutdown_requested or not orphan_due:
             return len(completed_tasks)
 
         orphaned_tasks = command._defer_maintenance_scan_fields(

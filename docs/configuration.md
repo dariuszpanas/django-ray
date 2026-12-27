@@ -222,7 +222,10 @@ interrupt the current idle wait, so idle backoff does not extend worker handoff.
 
 Maintenance scans (orphan adoption, running-timeout recovery, cancellation processing, and
 Ray Job status reconciliation) advance cursor-paged batches of up to 32 candidates per turn
-under fresh per-row lease and identity fences. Active Ray Jobs also run a 250 ms durable-completion
+under fresh per-row lease and identity fences. Local Ray Job status checks and orphan
+adoption have independent deadlines. Each scan continues after 100 ms while more pages
+remain and returns to its normal 30-second interval when it finishes. A long scan no
+longer restarts the other scan on every page. Active Ray Jobs also run a 250 ms durable-completion
 poll over locally tracked task identities (up to 32 per turn) without querying the Jobs API;
 missing or malformed receipts and orphan adoption remain on the periodic recovery path.
 

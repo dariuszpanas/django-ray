@@ -14,6 +14,7 @@ from django.test.utils import CaptureQueriesContext
 from django_ray.execution_protocol import SUPPORTED_EXECUTION_PROTOCOL_RANGE as PROTOCOLS
 from django_ray.management.commands.django_ray_worker import Command
 from django_ray.models import RayTaskExecution, TaskState, TaskWorkerLease
+from django_ray.runner.base import JobInfo, JobStatus
 from django_ray.runner.maintenance import MaintenanceScan, _MaintenanceIdentity
 
 pytestmark = pytest.mark.django_db
@@ -276,6 +277,117 @@ def test_active_reconciliation_rpc_page_rotates_past_pending_prefix(monkeypatch)
     assert len(called) == 32
     command.reconcile_tasks()
     assert called == [row.pk for row in initial]
+
+
+def _reconciliation_loop(monkeypatch, local, peers, *, interval=30.0, stop=1.1, retire=False):
+    """Drive real page selection and loop deadlines without a Jobs API or wall clock."""
+    command = Command()
+    command.worker_id = "local-worker"
+    command.execution_mode = "ray"
+    command.reconciliation_interval = interval
+    tasks = rows(local + peers, owner="live-peer")
+    local_ids = [task.pk for task in tasks[:local]]
+    RayTaskExecution.objects.filter(pk__in=local_ids).update(claimed_by_worker=command.worker_id)
+    for task in tasks[:local]:
+        command.active_tasks[task.pk] = task.ray_job_id
+        command.active_task_identities[task.pk] = (task.attempt_number, task.execution_generation)
+    now = 0.0
+    reads, pages, receipts = [], [], []
+    original_page = command._maintenance_scan_page
+
+    def page(kind, *args):
+        candidates = original_page(kind, *args)
+        pages.append((now, [c.pk for c in candidates]))
+        return candidates
+
+    def advance(delay):
+        nonlocal now
+        assert delay > 0
+        if retire and now == 0:
+            command.active_tasks.pop(local_ids[-1])
+            RayTaskExecution.objects.filter(pk=local_ids[-1]).update(state=TaskState.SUCCEEDED)
+        now += delay
+        if now >= stop:
+            command.shutdown_requested = True
+
+    monkeypatch.setattr(
+        "django_ray.management.commands.django_ray_worker.time.monotonic", lambda: now
+    )
+    monkeypatch.setattr(command, "_wait_for_poll_deadline", advance)
+    monkeypatch.setattr(command, "_authoritative_protocol_range_for_scan", lambda: PROTOCOLS)
+    monkeypatch.setattr(command, "_maintenance_scan_page", page)
+    monkeypatch.setattr(command, "_maintenance_active_workers", lambda _: {"live-peer"})
+    monkeypatch.setattr(
+        command, "_reconcile_ray_job_task", lambda task, *a, **kw: reads.append((now, task.pk))
+    )
+    monkeypatch.setattr(command, "poll_ray_job_completions", lambda: receipts.append(now) or 0)
+    monkeypatch.setattr(command, "send_heartbeat", lambda: None)
+    monkeypatch.setattr(command, "claim_and_process_tasks", lambda *args: 0)
+    monkeypatch.setattr(command, "process_cancellations", lambda *args: 0)
+    monkeypatch.setattr(command, "detect_stuck_tasks", lambda *args: 0)
+    monkeypatch.setattr(command, "cleanup_expired_leases", lambda: 0)
+    command.run_loop(queues=["default"], concurrency=local, heartbeat_interval=15)
+    return tasks, reads, pages, receipts
+
+
+@pytest.mark.parametrize(("local", "peers", "page_count"), [(10, 320, 10), (33, 65, 3), (97, 0, 3)])
+def test_reconciliation_loop_finishes_each_scan_once(monkeypatch, local, peers, page_count):
+    tasks, reads, pages, receipts = _reconciliation_loop(monkeypatch, local, peers)
+    assert [pk for _, pk in reads] == [task.pk for task in tasks[:local]]
+    assert len(pages) == page_count
+    assert [at for at, _ in pages] == pytest.approx([i * 0.1 for i in range(page_count)])
+    assert {task.pk for task in tasks[local:]}.issubset(pk for _, page in pages for pk in page)
+    assert receipts == pytest.approx([0, 0.25, 0.5, 0.75, 1.0])
+
+
+def test_reconciliation_loop_checks_local_jobs_while_orphan_scan_still_busy(monkeypatch):
+    _, reads, pages, _ = _reconciliation_loop(monkeypatch, 1, 160, interval=0.25, stop=0.49)
+    assert [at for at, _ in reads] == pytest.approx([0, 0.25])
+    assert [at for at, _ in pages] == pytest.approx([0, 0.1, 0.2, 0.3, 0.4])
+
+
+def test_vanished_active_tail_does_not_restart_reconciliation(monkeypatch):
+    tasks, reads, pages, _ = _reconciliation_loop(monkeypatch, 33, 0, retire=True)
+    assert [pk for _, pk in reads] == [task.pk for task in tasks[:32]]
+    assert len(pages) == 1
+
+
+def test_active_only_turn_flushes_monitor_heartbeats_without_an_orphan_query(monkeypatch):
+    command = Command()
+    command.execution_mode = "ray"
+    command._create_lease("default")
+    task = rows(1, owner=command.worker_id)[0]
+    command.active_tasks[task.pk] = task.ray_job_id
+    command.active_task_identities[task.pk] = (task.attempt_number, task.execution_generation)
+    command._reconciliation_due = (True, False)
+    monkeypatch.setattr(
+        "django_ray.runner.ray_job.RayJobRunner.get_status",
+        lambda self, handle: JobInfo(job_id=handle.ray_job_id, status=JobStatus.RUNNING),
+    )
+    assert task.last_heartbeat_at is None
+    assert command.reconcile_tasks(["default"]) == 0
+    task.refresh_from_db()
+    assert task.last_heartbeat_at is not None
+    assert "orphan" not in command._maintenance_scans
+
+
+def test_completed_active_scan_resets_its_upper_bound_after_partial_retirement():
+    command = Command()
+    command.active_tasks = {pk: f"raysubmit_{pk}" for pk in range(1, 35)}
+    first = command._active_reconciliation_page()
+    assert first == list(range(1, 33))
+    command._active_reconciliation_cursor = first[-1]
+    command.active_tasks.pop(34)
+    assert command._active_reconciliation_page() == [33]
+    command._active_reconciliation_cursor = 33
+    assert not command._active_reconciliation_pending
+
+    # The old upper bound returns with a new attempt before the next sweep.
+    command.active_tasks[34] = "raysubmit_retry"
+    command.active_tasks[35] = "raysubmit_new"
+    assert command._active_reconciliation_page() == first
+    command._active_reconciliation_cursor = first[-1]
+    assert command._active_reconciliation_page() == [33, 34, 35]
 
 
 def test_continuation_is_separate_from_business_activity(monkeypatch):
