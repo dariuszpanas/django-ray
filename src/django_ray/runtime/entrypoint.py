@@ -18,6 +18,7 @@ import time
 import traceback
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from inspect import isawaitable, iscoroutine, iscoroutinefunction
 from typing import TYPE_CHECKING, Any
 
@@ -700,16 +701,26 @@ def _prepare_completion_result(
         return result, None
 
     from django_ray.result_storage import (
+        GCSResultStorage,
         ResultStorageError,
+        S3ResultStorage,
         get_result_storage_backend,
     )
 
     backend = get_result_storage_backend(settings)
+    # Core can offload without a database connection. Until the manager commits
+    # the receipt, purge cannot see this reference. Never share an old cloud
+    # object's lifetime, but reuse our own key after an ambiguous write.
+    store_result = (
+        partial(backend.store, publication_id=os.urandom(16))
+        if isinstance(backend, (S3ResultStorage, GCSResultStorage))
+        else backend.store
+    )
     max_attempts = max(1, int(_RESULT_STORAGE_STORE_MAX_ATTEMPTS))
     last_error: ResultStorageError | None = None
     for attempt in range(max_attempts):
         try:
-            result_reference = backend.store(serialized_result=serialized_result)
+            result_reference = store_result(serialized_result=serialized_result)
             return None, result_reference
         except ResultStorageError as error:
             last_error = error

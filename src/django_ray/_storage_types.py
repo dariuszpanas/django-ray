@@ -17,7 +17,7 @@ from django_ray.execution_codec import EXECUTION_REQUEST_MAX_BYTES
 from django_ray.result_storage import (
     ResultStorageError,
     _configured_prefix,
-    _parse_result_reference,
+    _parse_payload_reference,
     _validate_object_reference,
 )
 
@@ -79,7 +79,7 @@ def _native_request_reference(reference: object, *, load: bool = False) -> str:
         _reject_request_storage(RayJobRequestStorageRejection.INVALID_LOCATOR, load=load)
     native = reference.removeprefix(RAY_JOB_REQUEST_REFERENCE_PREFIX)
     try:
-        metadata = _parse_result_reference(native)
+        metadata = _parse_payload_reference(native)
     except ResultStorageError:
         _reject_request_storage(RayJobRequestStorageRejection.INVALID_LOCATOR, load=load)
     if (
@@ -135,7 +135,7 @@ def _payload_registry_references(
         native = _native_request_reference(reference) if wrapped else reference
     except RayJobRequestStorageError:
         raise ResultStorageError("Payload registry reference is invalid") from None
-    metadata = _parse_result_reference(native, allow_encoding_legacy=True)
+    metadata = _parse_payload_reference(native, allow_encoding_legacy=True)
     if metadata.scheme == "resultfs":
         canonical = native
         candidates = {native}
@@ -169,7 +169,7 @@ def _payload_registry_references(
     aliases: set[str] = set()
     for candidate in candidates:
         try:
-            _parse_result_reference(candidate, allow_encoding_legacy=True)
+            _parse_payload_reference(candidate, allow_encoding_legacy=True)
         except ResultStorageError:
             # A raw '?'/'#' spelling or an oversized canonical encoding is
             # not a supported registry identity, even for a valid object key.

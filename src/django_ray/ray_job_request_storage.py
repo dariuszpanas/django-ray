@@ -60,7 +60,7 @@ from django_ray.result_storage import (
     _canonical_authority,
     _canonical_object_prefix,
     _object_reference,
-    _parse_result_reference,
+    _parse_payload_reference,
     _validate_object_reference,
 )
 
@@ -351,7 +351,7 @@ def _validated_reference(
 ) -> tuple[str, int]:
     native = _native_request_reference(reference, load=load)
     try:
-        metadata = _parse_result_reference(native)
+        metadata = _parse_payload_reference(native)
         if backend == "filesystem":
             if metadata.scheme != "resultfs" or not location.get("filesystem_path"):
                 raise ResultStorageError
@@ -677,7 +677,7 @@ def _build_locator(
 
 def ray_job_request_reference_content_identity(reference: object) -> tuple[str, int]:
     """Return canonical retrievable reference content identity without I/O."""
-    metadata = _parse_result_reference(_native_request_reference(reference))
+    metadata = _parse_payload_reference(_native_request_reference(reference))
     return metadata.digest, metadata.size_bytes
 
 

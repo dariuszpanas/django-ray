@@ -26,7 +26,7 @@ from django_ray.result_storage import (
     ResultStorageError,
     ResultStorageIntegrityError,
     S3ResultStorage,
-    _parse_result_reference,
+    _parse_payload_reference,
     _validate_object_reference,
 )
 
@@ -225,7 +225,7 @@ def _storage_backend(config: dict[str, Any]) -> tuple[str, PayloadStorageBackend
 def _validated_reference(reference: str, config: dict[str, Any]) -> InputReferenceMetadata:
     parsed = None
     try:
-        parsed = _parse_result_reference(reference, allow_encoding_legacy=True)
+        parsed = _parse_payload_reference(reference, allow_encoding_legacy=True)
     except ResultStorageError:
         pass
     if parsed is None:

@@ -1284,9 +1284,11 @@ def store_and_succeed_task(
                 result_value,
                 result_reference=prepared_result_reference,
                 reverify_and_restore=False,
-            ),
+            ) as publication_error,
             transaction.atomic(),
         ):
+            if publication_error is not None:
+                raise publication_error
             current = command._defer_maintenance_scan_fields(
                 task_cls.objects.select_for_update().filter(**filters)
             ).first()
