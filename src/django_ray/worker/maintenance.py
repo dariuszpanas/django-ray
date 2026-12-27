@@ -86,14 +86,18 @@ def maintenance_scan_page(
     return scan.page(queryset, scope=scope)
 
 
-def maintenance_deadline(command: Any, kind: str, interval: float) -> float:
+def maintenance_deadline(
+    command: Any, kind: str, interval: float, *, now: float | None = None
+) -> float:
     """Compute the next monotonic deadline for a maintenance scan kind."""
-    time_mod = command_dep(command, "time", stdlib_time)
-    pending = command._maintenance_scans.get(kind)
-    continuing = bool(pending and pending.pending)
-    if kind == "orphan":
-        continuing = continuing or command._active_reconciliation_pending
-    return time_mod.monotonic() + (MAINTENANCE_CONTINUATION_SECONDS if continuing else interval)
+    if now is None:
+        now = command_dep(command, "time", stdlib_time).monotonic()
+    if kind == "active":
+        continuing = command._active_reconciliation_pending
+    else:
+        scan = command._maintenance_scans.get(kind)
+        continuing = bool(scan and scan.pending)
+    return now + (MAINTENANCE_CONTINUATION_SECONDS if continuing else interval)
 
 
 def maintenance_active_workers(command: Any, candidates: Any) -> set[str]:

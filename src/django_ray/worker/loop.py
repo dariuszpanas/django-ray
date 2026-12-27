@@ -200,7 +200,7 @@ def run_loop(
     next_completion_poll = now
     next_ray_job_completion_poll = now
     next_claim = now
-    next_reconciliation = now
+    next_active_reconciliation = next_orphan_scan = now
     next_timeout_check = now
     next_cancellation = now
     next_lease_cleanup = now
@@ -278,12 +278,26 @@ def run_loop(
             if command.shutdown_requested:
                 break
 
-            if current_time >= next_reconciliation:
-                activity = bool(command.reconcile_tasks(queues)) or activity
+            active_due = current_time >= next_active_reconciliation
+            orphan_due = current_time >= next_orphan_scan
+            if active_due or orphan_due:
+                # Share the authority check when both are due, but never let
+                # one scan's continuation restart its completed peer.
+                command._reconciliation_due = (active_due, orphan_due)
+                try:
+                    activity = bool(command.reconcile_tasks(queues)) or activity
+                finally:
+                    command._reconciliation_due = (True, True)
                 command.last_reconciliation = current_time
-                next_reconciliation = command._maintenance_deadline(
-                    "orphan", command.reconciliation_interval
-                )
+                finished = time_mod.monotonic()
+                if active_due:
+                    next_active_reconciliation = command._maintenance_deadline(
+                        "active", command.reconciliation_interval, now=finished
+                    )
+                if orphan_due:
+                    next_orphan_scan = command._maintenance_deadline(
+                        "orphan", command.reconciliation_interval, now=finished
+                    )
             if command.shutdown_requested:
                 break
 
@@ -376,7 +390,8 @@ def run_loop(
 
         deadlines = [
             next_heartbeat,
-            next_reconciliation,
+            next_active_reconciliation,
+            next_orphan_scan,
             next_timeout_check,
             next_cancellation,
             next_lease_cleanup,

@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Schedule local Ray Job status checks and orphan adoption independently so
+  unequal page counts no longer cause repeated status requests every 100 ms.
 - Isolate oversized S3 and GCS executor results from deletion of older,
   identical results. Upgrade all readers before resuming cloud uploads.
   See [cloud result keys](reference/result-storage.md#cloud-result-keys)
